@@ -136,10 +136,9 @@ static void qm_log(const char *fmt, ...) {
 //     保证用户任何情况下都能进官网/买证书/加群/复制源
 // ============================================================================
 
-// 配置 API 地址（新站）。appKey 由流水线注入时替换。
+// 配置 API 地址（新站）。appKey 运行时读宿主 bundleIdentifier，禁止写死（一份 dylib 通吃所有宿主）。
 static NSString *const QM_API_BASE   = @"https://www.heiruan.com.cn";
 static NSString *const QM_API_PATH   = @"/api/popup/config";
-static NSString *const QM_APP_KEY    = @"idst";
 
 // 兜底常青入口地址
 static NSString *const QM_SITE_URL   = @"https://www.heiruan.com.cn/";
@@ -1038,13 +1037,27 @@ static void qm_show_with_cfg(NSDictionary *cfg) {
     [m show:cfg];
 }
 
-// 配置地址：新站 API（唯一来源）。appKey 区分产品线。
+// 配置地址：新站 API（唯一来源）。appKey = 宿主 bundleIdentifier（禁止写死）。
+static NSString *qm_app_key(void) {
+    NSString *bid = nil;
+    @try {
+        NSBundle *b = [NSBundle mainBundle];
+        if (b) bid = [b bundleIdentifier];
+    } @catch (__unused NSException *e) { bid = nil; }
+    if (!bid || [bid length] == 0) bid = @"unknown";
+    return bid;
+}
+
 static NSArray *qm_cfg_urls(void) {
     static NSArray *a = nil;
     if (!a) {
+        NSString *key = qm_app_key();
+        // bundle id 一般为字母/数字/点/连字符，做最小转义防止 URL 被截断
+        NSString *enc = [key stringByAddingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
+        if (!enc || [enc length] == 0) enc = key;
         NSString *u = [NSString stringWithFormat:@"%@%@?appKey=%@",
-                       QM_API_BASE, QM_API_PATH, QM_APP_KEY];
-        qm_log("CFG 目标地址 %s", [u UTF8String]);
+                       QM_API_BASE, QM_API_PATH, enc];
+        qm_log("CFG 目标地址 %s (bundleId)", [u UTF8String]);
         a = [[NSArray alloc] initWithObjects:u, nil];
     }
     return a;
