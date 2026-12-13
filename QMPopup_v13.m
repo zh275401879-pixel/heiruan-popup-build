@@ -481,6 +481,7 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
     if (!v) return;
     CGRect b = [v bounds];
     CGFloat W = b.size.width;
+    if (W < 60.0) { qm_log("POPUP layoutCard 跳过：宽度未就绪 %.1f", W); return; }
     CGFloat padX = 20.0;
     CGFloat innerW = W - padX * 2;
     CGFloat y = 22.0;
@@ -670,6 +671,8 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
     if (!v) return;
     CGRect b = [v bounds];
     CGFloat W = b.size.width;
+    // bounds 未就绪时直接返回，否则下面会把高度算成负数，卡片变成 0 高度而看不见
+    if (W < 60.0 || b.size.height < 80.0) return;
 
     QMPopup *card = self.card;
     UIView *cv = card ? [card view] : nil;
@@ -807,7 +810,7 @@ static QMManager *g_manager = nil;
 - (void)show:(NSDictionary *)cfg {
     if (![self valid:cfg]) {
         qm_log("MANAGER show 配置无效，跳过");
-        [[UIPasteboard generalPasteboard] setString:@"QM13-E1 内置配置校验未通过"];
+        [[UIPasteboard generalPasteboard] setString:@"QM14-E1 内置配置校验未通过"];
         return;
     }
 
@@ -820,7 +823,7 @@ static QMManager *g_manager = nil;
             self.retryCount++;
             qm_log("MANAGER 暂无前台 scene，第 %d 次重试", (int)self.retryCount);
             char _b[96];
-            snprintf(_b, sizeof(_b), "QM13-2 等待App进前台(第%d次重试)", (int)self.retryCount);
+            snprintf(_b, sizeof(_b), "QM14-2 等待App进前台(第%d次重试)", (int)self.retryCount);
             [[UIPasteboard generalPasteboard] setString:[NSString stringWithUTF8String:_b]];
             __weak QMManager *ws = self;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
@@ -838,7 +841,7 @@ static QMManager *g_manager = nil;
     UIWindow *win = [[UIWindow alloc] initWithWindowScene:scene];
     if (!win) {
         qm_log("MANAGER 建 window 失败");
-        [[UIPasteboard generalPasteboard] setString:@"QM13-E3 UIWindow创建失败"];
+        [[UIPasteboard generalPasteboard] setString:@"QM14-E3 UIWindow创建失败"];
         return;
     }
     [win setFrame:bounds];
@@ -859,8 +862,15 @@ static QMManager *g_manager = nil;
     // 原包就是这么挂的：window 的 rootViewController 是 overlay，
     // overlay 在 viewDidLoad 里把 card 作为 childViewController 挂上去。
     [win setRootViewController:ov];
-    [win setHidden:NO];
+    // 关键：只用 setHidden:NO 在部分 iOS 版本上不足以让自建 window 可见，
+    // 可用版 NoticeGuard.dylib 用的是 makeKeyAndVisible，这里对齐。
+    [win makeKeyAndVisible];
     [win layoutIfNeeded];
+
+    qm_log("MANAGER window hidden=%d key=%d frame=(%.0f,%.0f,%.0f,%.0f) level=%.0f",
+           (int)[win isHidden], (int)[win isKeyWindow],
+           win.frame.origin.x, win.frame.origin.y,
+           win.frame.size.width, win.frame.size.height, [win windowLevel]);
 
     self.displayWindow = win;
     self.overlay = ov;
@@ -868,7 +878,16 @@ static QMManager *g_manager = nil;
     self.retryCount = 0;
 
     qm_log("MANAGER 已挂载 window=0x%lx level=%.0f", (unsigned long)win, [win windowLevel]);
-    [[UIPasteboard generalPasteboard] setString:@"QM13-OK 弹窗窗口已挂载，应该已显示"];
+    {
+        // 把窗口的真实可见状态写进剪贴板：不打开日志也能一眼判断卡在哪
+        char _pb[192];
+        UIView *cv1 = [popup view];
+        snprintf(_pb, sizeof(_pb), "QM14-OK win h=%d key=%d %.0fx%.0f card=%.0fx%.0f",
+                 (int)[win isHidden], (int)[win isKeyWindow],
+                 win.frame.size.width, win.frame.size.height,
+                 cv1 ? cv1.frame.size.width : 0.0, cv1 ? cv1.frame.size.height : 0.0);
+        [[UIPasteboard generalPasteboard] setString:[NSString stringWithUTF8String:_pb]];
+    }
 
     // 写「已弹过」标记：只有真的挂上窗口才写
     self.shownThisLaunch = YES;
@@ -894,26 +913,50 @@ static QMManager *g_manager = nil;
 // ============================================================================
 // 九、构造：dylib 被 dyld 加载后立即执行
 // ============================================================================
+static void qm_show_now(void) {
+    NSDictionary *cfg = QMBuiltinConfig();
+    QMManager *m = [QMManager shared];
+    m.config = cfg;
+
+    // 诊断期：清掉「已弹过」标记，每次启动都尝试
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    [d setBool:NO forKey:QM_SHOWN_KEY];
+    [d synchronize];
+    qm_log("POPUP 准备弹出（诊断期强制）");
+    [m show:cfg];
+}
+
 __attribute__((constructor))
 static void qm_popup_init(void) {
     qm_log_open();
-    qm_log("=== POPUP MODULE v13 STARTED pid=%d ===", getpid());
+    qm_log("=== POPUP MODULE v14 STARTED pid=%d ===", getpid());
 
+    // 剪贴板自证（诊断通道）
     dispatch_async(dispatch_get_main_queue(), ^{
-        // ===== 剪贴板自证（诊断通道）=====
-        // 文件 App 里看不到 Documents（宿主 Info.plist 未开 UIFileSharingEnabled），
-        // 所以诊断改走剪贴板：打开备忘录粘贴即可看到插件走到了哪一步。
-        [[UIPasteboard generalPasteboard] setString:@"QM13-1 插件已被dyld加载"];
+        [[UIPasteboard generalPasteboard] setString:@"QM14-1 插件已被dyld加载"];
+    });
 
-        NSDictionary *cfg = QMBuiltinConfig();
+    // 主路径：等 App 完成启动再弹。构造阶段 App 还没进前台，
+    // 此时建 window 往往拿不到 active scene（可用版 NoticeGuard 也是等这个通知）。
+    [[NSNotificationCenter defaultCenter]
+        addObserverForName:@"UIApplicationDidFinishLaunchingNotification"
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        qm_log("POPUP 收到 didFinishLaunching");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            qm_show_now();
+        });
+    }];
+
+    // 兜底：万一通知这条路没走通（例如已被提前错过），3 秒后再试一次
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
         QMManager *m = [QMManager shared];
-        m.config = cfg;
-
-        // 诊断期：清掉「已弹过」标记，每次启动都尝试
-        NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-        [d setBool:NO forKey:QM_SHOWN_KEY];
-        [d synchronize];
-        qm_log("POPUP 准备弹出（诊断期强制）");
-        [m show:cfg];
+        if (!m.displayWindow) {
+            qm_log("POPUP 兜底触发（3s 后仍无窗口）");
+            qm_show_now();
+        }
     });
 }
