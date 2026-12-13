@@ -1,11 +1,11 @@
 // ============================================================================
-// QMPopup_v13.m — HeiruanPopup 弹窗插件（纯 API 模式）
+// QMPopup_v13.m — HeiruanPopup 弹窗插件（纯 API + 常青兜底 + 两列按钮）
 //
-// 原则：
-//   1. dylib 内不含任何业务文案（标题/正文/按钮/链接/页脚全部来自 API）
-//   2. 只有 API 返回有效配置时才渲染真实内容
-//   3. API 失败时：本地缓存 → 极简兜底（仅“提示”+“我知道了”）
-//   4. 所有 UI 创建必须在主队列，NSURLSession 回调必须切回主线程
+//   1. 正常路径：全部内容来自 API
+//   2. 兜底路径：API 不可用且无缓存时，用 4 个常青入口
+//   3. 按钮动作：url 跳转 / copy 复制 / close 关闭
+//   4. 按钮排版：两列网格，末行单个居中
+//   5. 所有 UI 创建必须在主队列
 // ============================================================================
 
 #import <UIKit/UIKit.h>
@@ -95,25 +95,39 @@ static NSString *const QM_API_BASE = @"https://www.heiruan.com.cn";
 static NSString *const QM_API_PATH = @"/api/popup/config";
 static NSString *const QM_APP_KEY  = @"idst";
 
+static NSString *const QM_SITE_URL   = @"https://www.heiruan.com.cn/";
+static NSString *const QM_BUY_URL    = @"https://www.heiruan.com.cn/shop/detail/cert";
+static NSString *const QM_GROUP_URL  = @"http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=4jV8xF0eRM5L_Gfzz4j_g3tPdCKLkwiK&authKey=vlrMFsRuAE66uVChJ4m0ltrfuKD%2FpYOrCZhZQkGF9vG%2BaGbTVa6hSVM3D4Ol%2BYL&noverify=0&group_code=468044271";
+// 软件源：仅用于“复制”，不跳转
+static NSString *const QM_SOURCE_URL = @"https://www.heiruan.com.cn/";
+
 static NSString *const QM_SHOWN_KEY = @"qm.popup.v13.shown";
 static NSString *const QM_COUNT_KEY = @"qm.popup.v13.launchCount";
 
-// 极简兜底：不含业务文案，只有“提示”和一个关闭按钮
+static NSMutableDictionary *QMBtn(NSString *title, NSString *color,
+                                  NSString *action, NSString *url, BOOL dismiss) {
+    NSMutableDictionary *b = [NSMutableDictionary dictionary];
+    [b setObject:(title ? title : @"") forKey:@"title"];
+    [b setObject:(color ? color : @"") forKey:@"color"];
+    [b setObject:(action ? action : @"close") forKey:@"action"];
+    [b setObject:(url ? url : @"") forKey:@"url"];
+    [b setObject:[NSNumber numberWithBool:dismiss] forKey:@"dismiss"];
+    return b;
+}
+
+// 兜底：4 个常青入口（橙 2 + 蓝 2）
 static NSDictionary *QMFallbackConfig(void) {
     NSMutableDictionary *brand = [NSMutableDictionary dictionary];
     [brand setObject:@"" forKey:@"title"];
     [brand setObject:@"提示" forKey:@"message"];
-    [brand setObject:@"" forKey:@"color"];
+    [brand setObject:@"#D66920" forKey:@"color"];
     [brand setObject:@"" forKey:@"avatar"];
 
-    NSMutableDictionary *b1 = [NSMutableDictionary dictionary];
-    [b1 setObject:@"我知道了" forKey:@"title"];
-    [b1 setObject:@"" forKey:@"color"];
-    [b1 setObject:@"" forKey:@"url"];
-    [b1 setObject:[NSNumber numberWithBool:YES] forKey:@"dismiss"];
-
     NSMutableArray *btns = [NSMutableArray array];
-    [btns addObject:b1];
+    [btns addObject:QMBtn(@"黑软官网",   @"#D66920", @"url",  QM_SITE_URL,   YES)];
+    [btns addObject:QMBtn(@"购买证书",   @"#D66920", @"url",  QM_BUY_URL,    YES)];
+    [btns addObject:QMBtn(@"进交流群",   @"#2F86D9", @"url",  QM_GROUP_URL,  YES)];
+    [btns addObject:QMBtn(@"复制软件源", @"#2F86D9", @"copy", QM_SOURCE_URL, NO)];
 
     NSMutableDictionary *freq = [NSMutableDictionary dictionary];
     [freq setObject:@"once" forKey:@"interval"];
@@ -132,7 +146,6 @@ static NSDictionary *QMFallbackConfig(void) {
 // 三、小工具
 // ============================================================================
 static UIColor *QMColorHex(NSString *hex) {
-    // 配置未给颜色时的中性兜底（不是业务色）
     if (!hex || [hex length] == 0) return [UIColor colorWithRed:0.42 green:0.42 blue:0.42 alpha:1.0];
     NSString *s = [hex hasPrefix:@"#"] ? [hex substringFromIndex:1] : hex;
     unsigned long v = 0;
@@ -184,8 +197,12 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
 
     NSArray *btns = cfg ? [cfg objectForKey:@"buttons"] : nil;
     NSUInteger bn = (btns && [btns respondsToSelector:@selector(count)]) ? [btns count] : 0;
-    if (bn > 0) h += (CGFloat)bn * 46.0 + (CGFloat)(bn - 1) * 10.0;
-    h += 6.0 + 34.0 + 30.0;
+    if (bn > 0) {
+        // 两列网格：行数 = ceil(bn / 2)
+        NSUInteger rows = (bn + 1) / 2;
+        h += (CGFloat)rows * 46.0 + (CGFloat)(rows - 1) * 10.0 + 10.0;
+    }
+    h += 34.0 + 20.0;
     h += 16.0 + 16.0;
     return h < 200.0 ? 200.0 : h;
 }
@@ -354,8 +371,9 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         [btn setTitleColor:[UIColor colorWithWhite:1.0 alpha:1.0] forState:UIControlStateNormal];
         UILabel *tl = [btn titleLabel];
         if (tl) {
-            [tl setFont:[UIFont systemFontOfSize:16.0 weight:UIFontWeightMedium]];
+            [tl setFont:[UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium]];
             [tl setAdjustsFontSizeToFitWidth:YES];
+            [tl setMinimumScaleFactor:0.8];
         }
         [btn setBackgroundColor:QMColorHex(bd ? [bd objectForKey:@"color"] : nil)];
         CALayer *bl = [btn layer];
@@ -446,22 +464,34 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
     }
     y += 6.0;
 
+    // ---- 按钮区：两列网格，末行单按钮居中 ----
     NSUInteger n = self.buttonURLs ? [self.buttonURLs count] : 0;
-    CGFloat btnH = 46.0, btnGap = 10.0;
+    CGFloat btnH = 46.0, btnGap = 10.0, colGap = 10.0;
+    CGFloat btnW = (innerW - colGap) * 0.5;
+    NSUInteger rows = (n + 1) / 2;
+    CGFloat gridTop = y;
+    CGFloat gridBottom = gridTop + (rows > 0 ? (CGFloat)rows * btnH + (CGFloat)(rows - 1) * btnGap : 0.0);
+
     NSArray *subs = [v subviews];
     NSUInteger k = 0;
     for (NSUInteger i = 0; i < [subs count]; i++) {
         id sv = [subs objectAtIndexedSubscript:i];
         if (![sv isKindOfClass:[UIButton class]]) continue;
         if (k < n) {
-            [sv setFrame:CGRectMake(padX, y, innerW, btnH)];
-            y += btnH + btnGap;
+            NSUInteger row = k / 2;
+            NSUInteger col = k % 2;
+            BOOL lastRowSingle = ((k + 1) == n) && ((n % 2) == 1);
+            CGFloat x = lastRowSingle
+                      ? (W - btnW) * 0.5
+                      : padX + (CGFloat)col * (btnW + colGap);
+            CGFloat yy = gridTop + (CGFloat)row * (btnH + btnGap);
+            [sv setFrame:CGRectMake(x, yy, btnW, btnH)];
             k++;
         } else {
-            [sv setFrame:CGRectMake(padX, y + 2.0, innerW, 34.0)];
+            [sv setFrame:CGRectMake(padX, gridBottom + 8.0, innerW, 34.0)];
         }
     }
-    y += 30.0;
+    y = gridBottom + 8.0 + 34.0 + 16.0;
 
     UILabel *footer = self.footerLabel;
     if (footer && ![footer isHidden]) {
@@ -469,7 +499,7 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         [footer setFrame:CGRectMake(padX, y, innerW, h)];
         y += h + 16.0;
     }
-    qm_log("POPUP layoutCard 内容高度=%.1f (卡片宽=%.1f)", y, W);
+    qm_log("POPUP layoutCard 高度=%.1f W=%.1f 按钮=%d 行=%d", y, W, (int)n, (int)rows);
 }
 
 - (void)open:(id)sender {
@@ -481,12 +511,38 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         return;
     }
     NSDictionary *bd = [btns objectAtIndexedSubscript:(NSUInteger)tag];
+    NSString *action = bd ? [bd objectForKey:@"action"] : nil;
+    if (!action || [action length] == 0) action = @"url";
     NSString *us = bd ? [bd objectForKey:@"url"] : nil;
-    if (!us || [us length] == 0) {
-        qm_log("OPEN tag=%d 无 url，仅关闭", (int)tag);
+
+    // ---- 复制：只写剪贴板，不跳转、不关闭 ----
+    if ([action isEqualToString:@"copy"]) {
+        if (!us || [us length] == 0) {
+            qm_log("OPEN tag=%d copy 内容为空，忽略", (int)tag);
+            return;
+        }
+        [[UIPasteboard generalPasteboard] setString:us];
+        qm_log("OPEN tag=%d 已复制 %s", (int)tag, [us UTF8String]);
+
+        if ([sender isKindOfClass:[UIButton class]]) {
+            UIButton *btn = (UIButton *)sender;
+            NSString *origin = [btn titleForState:UIControlStateNormal];
+            [btn setTitle:@"已复制" forState:UIControlStateNormal];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [btn setTitle:origin forState:UIControlStateNormal];
+            });
+        }
+        return;
+    }
+
+    if ([action isEqualToString:@"close"]) {
+        qm_log("OPEN tag=%d close 动作", (int)tag);
         [self close];
         return;
     }
+
+    if (!us || [us length] == 0) { qm_log("OPEN tag=%d 无 url", (int)tag); [self close]; return; }
 
     NSURL *u = [NSURL URLWithString:us];
     NSString *scheme = u ? [[u scheme] lowercaseString] : nil;
@@ -729,7 +785,7 @@ static QMManager *g_manager = nil;
 - (void)show:(NSDictionary *)cfg {
     if (![self valid:cfg]) {
         qm_log("MANAGER show 配置无效，跳过");
-        [[UIPasteboard generalPasteboard] setString:@"QM17-E1 配置校验未通过"];
+        [[UIPasteboard generalPasteboard] setString:@"QM18-E1 配置校验未通过"];
         return;
     }
 
@@ -741,7 +797,7 @@ static QMManager *g_manager = nil;
             self.retryCount++;
             qm_log("MANAGER 暂无前台 scene，第 %d 次重试", (int)self.retryCount);
             char _b[96];
-            snprintf(_b, sizeof(_b), "QM17-2 等待App进前台(第%d次重试)", (int)self.retryCount);
+            snprintf(_b, sizeof(_b), "QM18-2 等待App进前台(第%d次重试)", (int)self.retryCount);
             [[UIPasteboard generalPasteboard] setString:[NSString stringWithUTF8String:_b]];
             __weak QMManager *ws = self;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
@@ -759,7 +815,7 @@ static QMManager *g_manager = nil;
     UIWindow *win = [[UIWindow alloc] initWithWindowScene:scene];
     if (!win) {
         qm_log("MANAGER 建 window 失败");
-        [[UIPasteboard generalPasteboard] setString:@"QM17-E3 UIWindow创建失败"];
+        [[UIPasteboard generalPasteboard] setString:@"QM18-E3 UIWindow创建失败"];
         return;
     }
     [win setFrame:bounds];
@@ -794,7 +850,7 @@ static QMManager *g_manager = nil;
     {
         char _pb[192];
         UIView *cv1 = [popup view];
-        snprintf(_pb, sizeof(_pb), "QM17-OK win h=%d key=%d %.0fx%.0f card=%.0fx%.0f",
+        snprintf(_pb, sizeof(_pb), "QM18-OK win h=%d key=%d %.0fx%.0f card=%.0fx%.0f",
                  (int)[win isHidden], (int)[win isKeyWindow],
                  win.frame.size.width, win.frame.size.height,
                  cv1 ? cv1.frame.size.width : 0.0, cv1 ? cv1.frame.size.height : 0.0);
@@ -822,7 +878,7 @@ static QMManager *g_manager = nil;
 static void qm_show_with_cfg(NSDictionary *cfg) {
     if (!cfg) {
         qm_log("POPUP 无可用配置，放弃弹出");
-        [[UIPasteboard generalPasteboard] setString:@"QM17-E8 无可用配置，未弹窗"];
+        [[UIPasteboard generalPasteboard] setString:@"QM18-E8 无可用配置，未弹窗"];
         return;
     }
     QMManager *m = [QMManager shared];
@@ -865,7 +921,7 @@ static void qm_show_with_cfg(NSDictionary *cfg) {
            (int)[d boolForKey:QM_SHOWN_KEY], shouldShow ? "弹" : "跳过");
 
     if (!shouldShow) {
-        [[UIPasteboard generalPasteboard] setString:@"QM17-SKIP 按频率策略跳过（本次不弹）"];
+        [[UIPasteboard generalPasteboard] setString:@"QM18-SKIP 按频率策略跳过（本次不弹）"];
         return;
     }
 
@@ -921,9 +977,20 @@ static NSDictionary *qm_normalize(id obj) {
             if (!bt && !bv) continue;
             NSMutableDictionary *nb = [NSMutableDictionary dictionary];
             [nb setObject:(bt ? bt : @"") forKey:@"title"];
-            [nb setObject:@"" forKey:@"color"];
-            BOOL isURL = (!ba || [ba isEqualToString:@"url"]);
-            [nb setObject:(isURL && bv ? bv : @"") forKey:@"url"];
+            id bcObj = [b objectForKey:@"c"];
+            NSString *bc = [bcObj isKindOfClass:[NSString class]] ? (NSString *)bcObj : nil;
+            if (!bc || [bc length] == 0) {
+                bc = (i >= 2) ? @"#2F86D9" : @"#D66920";
+            }
+            [nb setObject:bc forKey:@"color"];
+            NSString *act = ba ? ba : @"url";
+            if (![act isEqualToString:@"url"] &&
+                ![act isEqualToString:@"copy"] &&
+                ![act isEqualToString:@"close"]) {
+                act = @"close";
+            }
+            [nb setObject:act forKey:@"action"];
+            [nb setObject:(bv ? bv : @"") forKey:@"url"];
             [nb setObject:[NSNumber numberWithBool:YES] forKey:@"dismiss"];
             [bs addObject:nb];
         }
@@ -943,7 +1010,6 @@ static NSDictionary *qm_normalize(id obj) {
     return out;
 }
 
-// ---- 本地缓存：API 成功后落盘，失败时优先使用，最后才极简兜底 ----
 static NSString *qm_cache_path(void) {
     const char *h = qm_home();
     if (!h) return nil;
@@ -975,15 +1041,14 @@ static NSDictionary *qm_cache_read(void) {
 static void qm_try_url(NSUInteger idx) {
     NSArray *urls = qm_cfg_urls();
     if (idx >= [urls count]) {
-        // 关键：NSURLSession 回调在后台队列，UI 必须切回主队列创建
         qm_log("CFG 全部地址均失败，准备回退");
         dispatch_async(dispatch_get_main_queue(), ^{
             NSDictionary *cached = qm_cache_read();
             if (cached) {
-                [[UIPasteboard generalPasteboard] setString:@"QM17-CACHE 远程失败，用本地缓存"];
+                [[UIPasteboard generalPasteboard] setString:@"QM18-CACHE 远程失败，用本地缓存"];
                 qm_show_with_cfg(cached);
             } else {
-                [[UIPasteboard generalPasteboard] setString:@"QM17-FBK 远程失败，极简兜底"];
+                [[UIPasteboard generalPasteboard] setString:@"QM18-FBK 远程失败，常青兜底"];
                 qm_show_with_cfg(QMFallbackConfig());
             }
         });
@@ -1042,10 +1107,10 @@ static void qm_show_now(void) {
 __attribute__((constructor))
 static void qm_popup_init(void) {
     qm_log_open();
-    qm_log("=== POPUP MODULE v17 STARTED pid=%d ===", getpid());
+    qm_log("=== POPUP MODULE v18 STARTED pid=%d ===", getpid());
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[UIPasteboard generalPasteboard] setString:@"QM17-1 插件已被dyld加载"];
+        [[UIPasteboard generalPasteboard] setString:@"QM18-1 插件已被dyld加载"];
     });
 
     [[NSNotificationCenter defaultCenter]
