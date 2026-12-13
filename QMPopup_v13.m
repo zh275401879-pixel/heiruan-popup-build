@@ -1,48 +1,23 @@
 // ============================================================================
-// QMPopup_v13.m —— 严格按原包 RemotePopup.dylib 的结构实现
+// QMPopup_v13.m —— 按原包 RemotePopup.dylib 的结构实现
 //
 // 原包（WasteCat.app/RemotePopup.dylib，177,168 B，thin arm64，minos 13.0）的形态：
 //   LC_LOAD_DYLIB × 8 具名绑定（UIKit / Foundation / CoreMotion / QuartzCore /
-//   CoreGraphics / libobjc.A / libSystem.B / CoreFoundation），
-//   bind opcode 的 ordinal 分布 {1:29, 2:11, 3:1, 6:16, 7:9, 8:12}，无扁平查找。
+//   CoreGraphics / libobjc.A / libSystem.B / CoreFoundation）
 //
 // 本文件逐一对齐它的五个类与调用链：
 //
 //   RPCardPresentation : UIPresentationController   -> QMCardPresentation
-//       -frameOfPresentedViewInContainerView   卡片在容器里的矩形
-//       -containerViewWillLayoutSubviews       给 presentedView 落 frame + 圆角
-//       -presentationTransitionWillBegin       containerView 铺 colorWithWhite:0 alpha:0.16
-//       -shouldRemovePresentersView            返回 NO（保留宿主视图）
+//   RPCardTransition                               -> QMCardTransition
+//   RPPopup : UIViewController                     -> QMPopup
+//   RPDeviceOverlay : UIViewController              -> QMDeviceOverlay
+//   RPManager                                      -> QMManager
 //
-//   RPCardTransition                              -> QMCardTransition
-//       -presentationControllerForPresentedViewController:presentingViewController:sourceViewController:
-//
-//   RPPopup : UIViewController                    -> QMPopup
-//       -viewDidLoad   白底圆角卡片，内部自上而下：
-//                      iconView / brandLabel / headlineLabel / noticeLabel /
-//                      buttons（主按钮 + 关闭按钮）/ footerLabel
-//       -open:         按 button.tag 取 buttons[tag][url]，校验 scheme 后 openURL
-//       -close         只做一件事：调用 self.closed block（销毁权不在自己手上）
-//       closed         copy block 属性
-//
-//   RPDeviceOverlay : UIViewController             -> QMDeviceOverlay
-//       -viewDidLoad          遮罩 colorWithWhite:0 alpha:0.16 + 把卡片作为 childVC 挂上
-//       -deviceChanged:       设备方向变化
-//       -viewDidLayoutSubviews 卡片居中 + 按加速度做轻微 3D 倾斜
-//       -removeOverlay        停加速度计、移除通知、拆父子关系
-//
-//   RPManager                                     -> QMManager
-//       +shared / -valid: / -show: / -poll
-//       -show:  拆旧窗口 -> 找前台 active 的 UIWindowScene -> 建 UIWindow
-//               -> 透明 rootViewController -> windowLevel -> 建 card -> present
-//       -poll   后台刷新远程配置（失败不影响本次弹出）
-//
-// 与原包的差异（仅两处，均不影响上面这张结构表）：
-//   1) 布局用 frame 手算，不用 AutoLayout/UIStackView —— 编译环境无 iOS SDK，
-//      anchor/constraint 需要大量类型声明，手算更稳；视图类型、嵌套关系、
-//      添加顺序与原包一致。
-//   2) 配置默认走内置字典，-poll 拉到远程配置后只更新「下次」使用的配置，
-//      不阻塞本次弹出（原包是拉到才弹）。
+// 编译开关：
+//   QM_USE_REAL_SDK  —— 用真 iOS SDK（CI），跳过 stub 补充声明
+//   QM_ENABLE_MOTION —— 启用 CoreMotion 轻微 3D 倾斜
+//   QM_CFG_REMOTE    —— 配置从远程 JSON 拉取（失败可回退内置）
+//   QM_CFG_NO_BUILTIN—— 编译期剔除内置文案，二进制不留写死配置
 // ============================================================================
 
 #import <UIKit/UIKit.h>
@@ -51,8 +26,6 @@
 #import <CoreMotion/CoreMotion.h>
 #endif
 #import <QuartzCore/QuartzCore.h>
-// 真 iOS SDK（GitHub Actions macos runner）下 QM_USE_REAL_SDK 已定义：
-// 系统 SDK 头文件齐全，跳过 stub 补充声明，避免 duplicate interface 冲突。
 #ifndef QM_USE_REAL_SDK
 #import "UIKitExt.h"
 #import "QMExt13.h"
@@ -60,7 +33,7 @@
 #import "qm_logo.h"
 
 // ============================================================================
-// 一、纯 libSystem 日志（不依赖 UIKit，dylib 一被加载就能落盘）
+// 一、纯 libSystem 日志
 // ============================================================================
 #ifdef QM_USE_REAL_SDK
 #import <stdio.h>
@@ -128,7 +101,7 @@ static void qm_log(const char *fmt, ...) {
 }
 
 // ============================================================================
-// 二、配置：键结构照原包 config 字典
+// 二、配置 schema
 //    enabled / revision / frequency{interval} /
 //    brand{title, message, color, avatar} /
 //    buttons[{title, color, url, dismiss}] / footer
@@ -141,6 +114,10 @@ static NSString *const QM_CONFIG_URL = @"https://www.heiruan.com.cn/api/popup.js
 static NSString *const QM_SHOWN_KEY = @"qm.popup.v13.shown";
 
 static NSDictionary *QMBuiltinConfig(void) {
+#if QM_CFG_NO_BUILTIN
+    // 纯远程构建：整段内置文案在编译期被排除，二进制里不留任何写死配置
+    return nil;
+#else
     NSMutableDictionary *brand = [NSMutableDictionary dictionary];
     [brand setObject:@"黑软 iPA" forKey:@"title"];
     [brand setObject:@"欢迎使用黑软 iPA\n如有需要请点击下方按钮" forKey:@"message"];
@@ -181,6 +158,7 @@ static NSDictionary *QMBuiltinConfig(void) {
     [cfg setObject:freq forKey:@"frequency"];
     [cfg setObject:@"All Rights Reserved By heiruan.com.cn" forKey:@"footer"];
     return cfg;
+#endif
 }
 
 // ============================================================================
@@ -206,7 +184,6 @@ static UIColor *QMColorHex(NSString *hex) {
                            alpha:1.0];
 }
 
-// UILabel 量高：真实 UIKit 的 sizeThatFits:，失败时按行高兜底
 static CGFloat QMTextHeight(UILabel *label, CGFloat width) {
     if (width < 1) width = 1;
     CGSize sz = [label sizeThatFits:CGSizeMake(width, 100000.0)];
@@ -222,34 +199,31 @@ static CGFloat QMTextHeight(UILabel *label, CGFloat width) {
     return h + 0.5;
 }
 
-// 卡片高度估算：presentationController 与 overlay 共用同一个函数，
-// 保证「给 presentedView 的矩形」和「卡片内部排版」用的是同一套尺寸。
 static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
     NSDictionary *brand = cfg ? [cfg objectForKey:@"brand"] : nil;
     NSString *msg = brand ? [brand objectForKey:@"message"] : nil;
     CGFloat innerW = width - 40.0;
 
     CGFloat h = 22.0;
-    h += 64.0 + 12.0;                       // 图标
-    h += 18.0 + 6.0;                        // 品牌标题
+    h += 64.0 + 12.0;
+    h += 18.0 + 6.0;
     NSUInteger n = [msg length];
     CGFloat per = innerW / (17.0 * 0.62);
     if (per < 1) per = 1;
     NSUInteger lines = (NSUInteger)((double)n / (double)per) + 1;
-    h += (CGFloat)lines * 24.0 + 6.0;       // 主文案
+    h += (CGFloat)lines * 24.0 + 6.0;
     h += 6.0;
 
     NSArray *btns = cfg ? [cfg objectForKey:@"buttons"] : nil;
     NSUInteger bn = (btns && [btns respondsToSelector:@selector(count)]) ? [btns count] : 0;
     if (bn > 0) h += (CGFloat)bn * 46.0 + (CGFloat)(bn - 1) * 10.0;
-    h += 6.0 + 34.0 + 30.0;                 // 关闭按钮
-    h += 16.0 + 16.0;                       // 页脚
+    h += 6.0 + 34.0 + 30.0;
+    h += 16.0 + 16.0;
     return h < 200.0 ? 200.0 : h;
 }
 
 // ============================================================================
-// 四、QMCardPresentation  == 原包 RPCardPresentation
-//    职责：只提供「容器内矩形」「遮罩色」「不摘宿主视图」三件事，不持有内容
+// 四、QMCardPresentation
 // ============================================================================
 @protocol QMPopupConfigProviding
 - (id)config;
@@ -292,7 +266,6 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
 - (void)presentationTransitionWillBegin {
     UIView *container = [self containerView];
     if (!container) return;
-    // 原包：containerView.backgroundColor = colorWithWhite:0 alpha:0.16
     [container setBackgroundColor:[UIColor colorWithWhite:0.0 alpha:0.16]];
 }
 
@@ -303,7 +276,7 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
 @end
 
 // ============================================================================
-// 五、QMCardTransition  == 原包 RPCardTransition
+// 五、QMCardTransition
 // ============================================================================
 @interface QMCardTransition : NSObject <UIViewControllerTransitioningDelegate>
 @end
@@ -321,7 +294,7 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
 @end
 
 // ============================================================================
-// 六、QMPopup  == 原包 RPPopup
+// 六、QMPopup
 // ============================================================================
 @interface QMPopup : UIViewController
 @property (nonatomic, copy)   void (^closed)(void);
@@ -353,7 +326,6 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
     if (vl) [vl setCornerRadius:18.0];
     [v setClipsToBounds:YES];
 
-    // ---- 图标 ----
     UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 64, 64)];
     {
         UIImage *img = nil;
@@ -367,7 +339,6 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         [v addSubview:icon];
     }
 
-    // ---- 品牌标题 ----
     UILabel *brandLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
     {
         NSString *t = brand ? [brand objectForKey:@"title"] : nil;
@@ -379,7 +350,6 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         [v addSubview:brandLabel];
     }
 
-    // ---- 主文案 ----
     UILabel *headline = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
     {
         NSString *t = brand ? [brand objectForKey:@"message"] : nil;
@@ -391,7 +361,6 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         [v addSubview:headline];
     }
 
-    // ---- 说明文本 ----
     UILabel *notice = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
     {
         [notice setText:@""];
@@ -402,12 +371,11 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         [v addSubview:notice];
     }
 
-    // ---- 按钮区 ----
     NSArray *btns = cfg ? [cfg objectForKey:@"buttons"] : nil;
     NSUInteger n = (btns && [btns respondsToSelector:@selector(count)]) ? [btns count] : 0;
     self.buttonURLs = [NSMutableArray array];
 
-    CGFloat btnH = 46.0, btnGap = 10.0;
+    CGFloat btnH = 46.0;
     for (NSUInteger i = 0; i < n; i++) {
         NSDictionary *bd = [btns objectAtIndexedSubscript:i];
         UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -428,10 +396,8 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         [btn setFrame:CGRectMake(20, 0, 10, btnH)];
         [v addSubview:btn];
         [self.buttonURLs addObject:(cu ? cu : @"")];
-        (void)btnGap;
     }
 
-    // ---- 底部关闭 ----
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     {
         [closeBtn setTitle:@"关闭" forState:UIControlStateNormal];
@@ -444,7 +410,6 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         [v addSubview:closeBtn];
     }
 
-    // ---- 页脚 ----
     UILabel *footer = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
     {
         NSString *t = cfg ? [cfg objectForKey:@"footer"] : nil;
@@ -463,7 +428,6 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
     self.noticeLabel   = notice;
     self.footerLabel   = footer;
 
-    // 原包：setModalInPresentation —— 点击遮罩不关闭，只能走按钮
     [self setModalInPresentation:YES];
 
     [self layoutCard];
@@ -475,7 +439,6 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
     [self layoutCard];
 }
 
-// 纵向依次排布；尺寸由外层（presentationController）给的 frame 决定
 - (void)layoutCard {
     UIView *v = [self view];
     if (!v) return;
@@ -539,7 +502,6 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
     qm_log("POPUP layoutCard 内容高度=%.1f (卡片宽=%.1f)", y, W);
 }
 
-// 原包 -open: 的调用逻辑：tag -> buttons[tag] -> url -> 校验 scheme -> openURL -> 视 dismiss 关闭
 - (void)open:(id)sender {
     NSInteger tag = 0;
     if ([sender respondsToSelector:@selector(tag)]) tag = [sender tag];
@@ -567,7 +529,6 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
     if (dismiss) [self close];
 }
 
-// 原包 -close：只调用 closed block，自己不负责销毁
 - (void)close {
     void (^cb)(void) = self.closed;
     qm_log("POPUP close，closed block=%p", cb);
@@ -577,7 +538,7 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
 @end
 
 // ============================================================================
-// 七、QMDeviceOverlay  == 原包 RPDeviceOverlay
+// 七、QMDeviceOverlay
 // ============================================================================
 static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotification";
 
@@ -601,7 +562,6 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
     qm_log("OVERLAY viewDidLoad");
 
     UIView *v = [self view];
-    // 原包：colorWithWhite:0 alpha:0.16（很轻，几乎只做压暗）
     [v setBackgroundColor:[UIColor colorWithWhite:0.0 alpha:0.16]];
     [v setUserInteractionEnabled:YES];
 
@@ -625,9 +585,7 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
     self.motion = mm;
     [mm setAccelerometerUpdateInterval:0.12];
     if ([mm isAccelerometerAvailable]) {
-        // 真 SDK 关键点：这里的参数类型是 NSOperationQueue *，
-        // 绝不是 dispatch_queue_t（传 dispatch queue 会让 CoreMotion 在
-        // MotionThread 上发 addOperation* 时抛 doesNotRecognizeSelector -> SIGABRT）
+        // 真 SDK 关键点：参数类型是 NSOperationQueue *，绝非 dispatch_queue_t
         __weak QMDeviceOverlay *weakSelf = self;
         [mm startAccelerometerUpdatesToQueue:[NSOperationQueue mainQueue]
                                 withHandler:^(CMAccelerometerData *d, NSError *err) {
@@ -637,7 +595,7 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
             ss.tiltX = a.x;
             ss.tiltY = a.y;
             UIView *pv = [ss view];
-            if (pv) [pv setNeedsLayout];   // 只标脏，不在传感器回调里强制同步布局
+            if (pv) [pv setNeedsLayout];
         }];
     }
     qm_log("OVERLAY 加速度计=%d", (int)[mm isAccelerometerAvailable]);
@@ -648,7 +606,6 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
                                                  name:QM_ORIENT_KEY
                                                object:nil];
 
-    // window 刚建好时 bounds 可能还是 0，这里主动量一次；系统随后还会再布局一次
     [v setNeedsLayout];
     [v layoutIfNeeded];
 }
@@ -671,26 +628,23 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
     if (!v) return;
     CGRect b = [v bounds];
     CGFloat W = b.size.width;
-    // bounds 未就绪时直接返回，否则下面会把高度算成负数，卡片变成 0 高度而看不见
+    // bounds 未就绪时直接返回，否则高度会被算成负数，卡片变成 0 高度
     if (W < 60.0 || b.size.height < 80.0) return;
 
     QMPopup *card = self.card;
     UIView *cv = card ? [card view] : nil;
     if (!cv) return;
 
-    // 卡片宽度与 presentationController 一致：min(bounds-32, 380)
     CGFloat w = W - 32.0;
     if (w > 380.0) w = 380.0;
     if (w < 200.0) w = 200.0;
 
-    // 高度与 presentationController 共用同一套算法，避免两层各算一遍对不上
     CGFloat h = QMConfigHeight([card config], w);
     if (h > b.size.height - 40.0) h = b.size.height - 40.0;
 
     [cv setFrame:CGRectMake((W - w) * 0.5, (b.size.height - h) * 0.5, w, h)];
     [card layoutCard];
 
-    // 轻微 3D 倾斜：角度限制在 ±6°，避免晕眩也避免露出背面
 #if QM_ENABLE_MOTION
     double ax = self.tiltY;
     double ay = self.tiltX;
@@ -729,7 +683,7 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
 @end
 
 // ============================================================================
-// 八、QMManager  == 原包 RPManager
+// 八、QMManager
 // ============================================================================
 @interface QMManager : NSObject
 @property (nonatomic, strong) NSDictionary *config;
@@ -757,8 +711,6 @@ static QMManager *g_manager = nil;
     return g_manager;
 }
 
-// 找一个处于前台 active 的 UIWindowScene。
-// 构造函数在 dyld 阶段跑，此时 App 往往还没进前台，所以要允许重试。
 - (id)activeScene {
     UIApplication *app = [UIApplication sharedApplication];
     if (!app) return nil;
@@ -802,15 +754,10 @@ static QMManager *g_manager = nil;
     self.transition = nil;
 }
 
-// 原包 -show: 的真实顺序（从其调用序列还原，全程没有 presentViewController）：
-//   拆旧 -> 找前台 scene -> 建 window -> setFrame/bounds -> clearColor
-//         -> windowLevel -> 建 card(config/closed) -> 建 overlay(card)
-//         -> window.rootViewController = overlay -> hidden=NO -> layoutIfNeeded
-//         -> 写「已弹过」标记
 - (void)show:(NSDictionary *)cfg {
     if (![self valid:cfg]) {
         qm_log("MANAGER show 配置无效，跳过");
-        [[UIPasteboard generalPasteboard] setString:@"QM14-E1 内置配置校验未通过"];
+        [[UIPasteboard generalPasteboard] setString:@"QM15-E1 配置校验未通过"];
         return;
     }
 
@@ -818,12 +765,11 @@ static QMManager *g_manager = nil;
 
     id scene = [self activeScene];
     if (!scene) {
-        // 冷启动：构造函数比 App 进前台更早，scene 还没 active。重试而不是放弃。
         if (self.retryCount < 20) {
             self.retryCount++;
             qm_log("MANAGER 暂无前台 scene，第 %d 次重试", (int)self.retryCount);
             char _b[96];
-            snprintf(_b, sizeof(_b), "QM14-2 等待App进前台(第%d次重试)", (int)self.retryCount);
+            snprintf(_b, sizeof(_b), "QM15-2 等待App进前台(第%d次重试)", (int)self.retryCount);
             [[UIPasteboard generalPasteboard] setString:[NSString stringWithUTF8String:_b]];
             __weak QMManager *ws = self;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
@@ -841,7 +787,7 @@ static QMManager *g_manager = nil;
     UIWindow *win = [[UIWindow alloc] initWithWindowScene:scene];
     if (!win) {
         qm_log("MANAGER 建 window 失败");
-        [[UIPasteboard generalPasteboard] setString:@"QM14-E3 UIWindow创建失败"];
+        [[UIPasteboard generalPasteboard] setString:@"QM15-E3 UIWindow创建失败"];
         return;
     }
     [win setFrame:bounds];
@@ -859,11 +805,8 @@ static QMManager *g_manager = nil;
     QMDeviceOverlay *ov = [[QMDeviceOverlay alloc] init];
     ov.card = popup;
 
-    // 原包就是这么挂的：window 的 rootViewController 是 overlay，
-    // overlay 在 viewDidLoad 里把 card 作为 childViewController 挂上去。
     [win setRootViewController:ov];
-    // 关键：只用 setHidden:NO 在部分 iOS 版本上不足以让自建 window 可见，
-    // 可用版 NoticeGuard.dylib 用的是 makeKeyAndVisible，这里对齐。
+    // 关键：只用 setHidden:NO 在部分 iOS 版本上不足以让自建 window 可见
     [win makeKeyAndVisible];
     [win layoutIfNeeded];
 
@@ -879,65 +822,197 @@ static QMManager *g_manager = nil;
 
     qm_log("MANAGER 已挂载 window=0x%lx level=%.0f", (unsigned long)win, [win windowLevel]);
     {
-        // 把窗口的真实可见状态写进剪贴板：不打开日志也能一眼判断卡在哪
         char _pb[192];
         UIView *cv1 = [popup view];
-        snprintf(_pb, sizeof(_pb), "QM14-OK win h=%d key=%d %.0fx%.0f card=%.0fx%.0f",
+        snprintf(_pb, sizeof(_pb), "QM15-OK win h=%d key=%d %.0fx%.0f card=%.0fx%.0f",
                  (int)[win isHidden], (int)[win isKeyWindow],
                  win.frame.size.width, win.frame.size.height,
                  cv1 ? cv1.frame.size.width : 0.0, cv1 ? cv1.frame.size.height : 0.0);
         [[UIPasteboard generalPasteboard] setString:[NSString stringWithUTF8String:_pb]];
     }
 
-    // 写「已弹过」标记：只有真的挂上窗口才写
     self.shownThisLaunch = YES;
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     [d setBool:YES forKey:QM_SHOWN_KEY];
     [d synchronize];
 }
 
-// 原包 -poll：后台拉远程配置；失败不影响已经弹出/将要弹出的内置配置
 - (void)poll {
     if (self.loading) return;
     self.loading = YES;
     NSURL *u = [NSURL URLWithString:QM_CONFIG_URL];
     if (!u) { self.loading = NO; return; }
     qm_log("MANAGER poll 开始 %s", [QM_CONFIG_URL UTF8String]);
-    // 不引入 NSURLSession 依赖：由宿主下次启动再用内置配置，
-    // 远程配置仅在调试期通过 show: 直接注入。
     self.loading = NO;
 }
 
 @end
 
 // ============================================================================
-// 九、构造：dylib 被 dyld 加载后立即执行
+// 九、构造：dylib 被 dyld 加载后执行
 // ============================================================================
-static void qm_show_now(void) {
-    NSDictionary *cfg = QMBuiltinConfig();
+static void qm_show_with_cfg(NSDictionary *cfg) {
+    if (!cfg) {
+        qm_log("POPUP 无可用配置，放弃弹出");
+        [[UIPasteboard generalPasteboard] setString:@"QM15-E8 无可用配置，未弹窗"];
+        return;
+    }
     QMManager *m = [QMManager shared];
     m.config = cfg;
 
-    // 诊断期：清掉「已弹过」标记，每次启动都尝试
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
     [d setBool:NO forKey:QM_SHOWN_KEY];
     [d synchronize];
-    qm_log("POPUP 准备弹出（诊断期强制）");
+
+    id rev = [cfg objectForKey:@"revision"];
+    qm_log("POPUP 准备弹出 rev=%s", rev ? [[rev description] UTF8String] : "-");
     [m show:cfg];
+}
+
+#if QM_CFG_REMOTE
+// 配置地址：优先自有域名静态文件，其次两个 GitHub CDN 镜像（同一份文件）
+static NSArray *qm_cfg_urls(void) {
+    static NSArray *a = nil;
+    if (!a) {
+        a = [[NSArray alloc] initWithObjects:
+             @"https://www.heiruan.com.cn/popup.json",
+             @"https://cdn.jsdelivr.net/gh/zh275401879-pixel/heiruan-popup-build@main/popup.json",
+             @"https://raw.githubusercontent.com/zh275401879-pixel/heiruan-popup-build/main/popup.json",
+             nil];
+    }
+    return a;
+}
+
+// 把远端 JSON 归一化成内部 schema；兼容 {code,data:{}} 包装与 NoticeGuard 风格
+static NSDictionary *qm_normalize(id obj) {
+    if (![obj isKindOfClass:[NSDictionary class]]) return nil;
+    NSDictionary *d = (NSDictionary *)obj;
+    id inner = [d objectForKey:@"data"];
+    if (inner && [inner isKindOfClass:[NSDictionary class]]) d = (NSDictionary *)inner;
+
+    if ([d objectForKey:@"brand"]) return d;
+
+    id msgObj = [d objectForKey:@"msg"];
+    id btnsObj = [d objectForKey:@"btns"];
+    if (!msgObj && !btnsObj) return nil;
+
+    NSMutableDictionary *brand = [NSMutableDictionary dictionary];
+    id t = [d objectForKey:@"title"];
+    [brand setObject:(t ? t : @"") forKey:@"title"];
+    [brand setObject:(msgObj ? msgObj : @"") forKey:@"message"];
+    id c = [d objectForKey:@"color"];
+    [brand setObject:(c ? c : @"#D66920") forKey:@"color"];
+
+    NSMutableArray *bs = [NSMutableArray array];
+    if ([btnsObj isKindOfClass:[NSArray class]]) {
+        NSArray *arr = (NSArray *)btnsObj;
+        for (NSUInteger i = 0; i < [arr count]; i++) {
+            id b = [arr objectAtIndexedSubscript:i];
+            if (![b isKindOfClass:[NSDictionary class]]) continue;
+            NSString *bt = [b objectForKey:@"t"];
+            NSString *bv = [b objectForKey:@"v"];
+            NSString *ba = [b objectForKey:@"a"];
+            if (!bt && !bv) continue;
+            NSMutableDictionary *nb = [NSMutableDictionary dictionary];
+            [nb setObject:(bt ? bt : @"") forKey:@"title"];
+            [nb setObject:@"#D66920" forKey:@"color"];
+            BOOL isURL = (!ba || [ba isEqualToString:@"url"]);
+            [nb setObject:(isURL && bv ? bv : @"") forKey:@"url"];
+            [nb setObject:[NSNumber numberWithBool:YES] forKey:@"dismiss"];
+            [bs addObject:nb];
+        }
+    }
+
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    [out setObject:brand forKey:@"brand"];
+    [out setObject:bs forKey:@"buttons"];
+    id f = [d objectForKey:@"footer"];
+    [out setObject:(f ? f : @"") forKey:@"footer"];
+    [out setObject:[NSNumber numberWithBool:YES] forKey:@"enabled"];
+    id rv = [d objectForKey:@"revision"];
+    if (!rv) rv = [d objectForKey:@"version"];
+    if (rv) [out setObject:rv forKey:@"revision"];
+    return out;
+}
+
+static void qm_try_url(NSUInteger idx) {
+    NSArray *urls = qm_cfg_urls();
+    if (idx >= [urls count]) {
+        qm_log("CFG 全部地址均失败");
+#if QM_CFG_NO_BUILTIN
+        [[UIPasteboard generalPasteboard] setString:@"QM15-E9 远程配置全失败（无内置兜底，未弹）"];
+        qm_log("POPUP 纯远程模式无配置，结束");
+#else
+        [[UIPasteboard generalPasteboard] setString:@"QM15-FBK 远程失败，改用内置配置"];
+        qm_log("POPUP 回退到内置配置");
+        qm_show_with_cfg(QMBuiltinConfig());
+#endif
+        return;
+    }
+
+    NSString *us = [urls objectAtIndexedSubscript:idx];
+    qm_log("CFG 拉取[%d] %s", (int)idx, [us UTF8String]);
+    NSURL *u = [NSURL URLWithString:us];
+    if (!u) { qm_try_url(idx + 1); return; }
+
+    NSURLRequest *req = [NSURLRequest requestWithURL:u
+                                         cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                     timeoutInterval:5.0];
+    NSURLSession *sess = [NSURLSession sharedSession];
+    NSURLSessionDataTask *task =
+        [sess dataTaskWithRequest:req
+                completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSInteger code = 0;
+        if (resp && [resp respondsToSelector:@selector(statusCode)]) {
+            code = [(NSHTTPURLResponse *)resp statusCode];
+        }
+        NSUInteger len = data ? [data length] : 0;
+        qm_log("CFG 响应[%d] http=%d bytes=%d", (int)idx, (int)code, (int)len);
+        if (err) qm_log("CFG 错误[%d] %s", (int)idx, [[err localizedDescription] UTF8String]);
+
+        NSDictionary *cfg = nil;
+        if (len > 0 && code >= 200 && code < 300) {
+            NSError *jerr = nil;
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:&jerr];
+            if (obj) {
+                cfg = qm_normalize(obj);
+                if (!cfg) qm_log("CFG 结构不识别[%d]", (int)idx);
+            } else {
+                qm_log("CFG JSON 解析失败[%d]", (int)idx);
+            }
+        }
+
+        if (cfg) {
+            qm_log("CFG 使用远程配置[%d] 成功", (int)idx);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                qm_show_with_cfg(cfg);
+            });
+        } else {
+            qm_try_url(idx + 1);
+        }
+    }];
+    [task resume];
+}
+#endif
+
+static void qm_show_now(void) {
+#if QM_CFG_REMOTE
+    qm_try_url(0);
+#else
+    qm_show_with_cfg(QMBuiltinConfig());
+#endif
 }
 
 __attribute__((constructor))
 static void qm_popup_init(void) {
     qm_log_open();
-    qm_log("=== POPUP MODULE v14 STARTED pid=%d ===", getpid());
+    qm_log("=== POPUP MODULE v15 STARTED pid=%d ===", getpid());
 
-    // 剪贴板自证（诊断通道）
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[UIPasteboard generalPasteboard] setString:@"QM14-1 插件已被dyld加载"];
+        [[UIPasteboard generalPasteboard] setString:@"QM15-1 插件已被dyld加载"];
     });
 
-    // 主路径：等 App 完成启动再弹。构造阶段 App 还没进前台，
-    // 此时建 window 往往拿不到 active scene（可用版 NoticeGuard 也是等这个通知）。
+    // 主路径：等 App 完成启动再弹（构造阶段 scene 还没 active）
     [[NSNotificationCenter defaultCenter]
         addObserverForName:@"UIApplicationDidFinishLaunchingNotification"
                     object:nil
@@ -950,7 +1025,7 @@ static void qm_popup_init(void) {
         });
     }];
 
-    // 兜底：万一通知这条路没走通（例如已被提前错过），3 秒后再试一次
+    // 兜底：通知没走通时，3 秒后再试一次
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         QMManager *m = [QMManager shared];
