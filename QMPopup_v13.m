@@ -818,6 +818,8 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
 @end
 
 static QMManager *g_manager = nil;
+// 进程级一次性闸门：本次启动是否已调度过弹窗（didFinishLaunching / 3s 兜底共享）
+static BOOL g_popupScheduled = NO;
 
 @implementation QMManager
 
@@ -988,6 +990,14 @@ static void qm_show_with_cfg(NSDictionary *cfg) {
     QMManager *m = [QMManager shared];
     m.config = cfg;
 
+    // ---- 防重复弹出：didFinishLaunching 与 3s 兜底两条路径可能先后到达，
+    //      用一次性闸门保证本次启动只调度一次弹窗 ----
+    if (g_popupScheduled) {
+        qm_log("POPUP 本次启动已调度过弹窗，忽略重复触发");
+        return;
+    }
+    g_popupScheduled = YES;
+
     // ---- 频率策略：完全由配置的 frequency 决定，改 JSON 即生效，无需重发 dylib ----
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
 
@@ -1032,9 +1042,30 @@ static void qm_show_with_cfg(NSDictionary *cfg) {
         return;
     }
 
+    // ---- 启动延迟：读配置的 delay 秒数（0-30），用 dispatch_after 延迟弹窗 ----
+    NSInteger delaySec = 0;
+    id delayObj = [cfg objectForKey:@"delay"];
+    if (delayObj && [delayObj respondsToSelector:@selector(integerValue)]) {
+        delaySec = [delayObj integerValue];
+    }
+    if (delaySec < 0) delaySec = 0;
+    if (delaySec > 30) delaySec = 30;
+
     id rev = [cfg objectForKey:@"revision"];
-    qm_log("POPUP 准备弹出 rev=%s", rev ? [[rev description] UTF8String] : "-");
-    [m show:cfg];
+    qm_log("POPUP 准备弹出 rev=%s delay=%ds", rev ? [[rev description] UTF8String] : "-", (int)delaySec);
+
+    if (delaySec <= 0) {
+        // 无延迟：立即弹
+        [m show:cfg];
+    } else {
+        // 有延迟：主队列延迟弹（与用户端 delay 字段语义一致）
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delaySec * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            QMManager *sm = [QMManager shared];
+            // 延迟期间窗口可能已被关闭/重弹，这里只做一次校验
+            [sm show:cfg];
+        });
+    }
 }
 
 // 配置地址：新站 API（唯一来源）。appKey = 宿主 bundleIdentifier（禁止写死）。
@@ -1063,8 +1094,11 @@ static NSArray *qm_cfg_urls(void) {
     return a;
 }
 
-// 把远端 JSON 归一化成 QMPopup 内部 schema（brand/buttons/footer）。
-// 同时兼容 {code,data:{...}} 包装与 NoticeGuard 风格（title/msg/btns[{t,v}]）。
+// 把远端 JSON 归一化成 QMPopup 内部 schema（brand/buttons/frequency/delay/footer）。
+// 兼容三种来源：
+//   1) 新站 API {code:0,data:{title,msg,subtitle,buttons[{t,c,a,v}],policy,everyN,delay,...}}
+//   2) NoticeGuard 风格 {title,msg,btns[{t,v}],...}
+//   3) 内部 schema（已含 brand/buttons/frequency）→ 原样返回
 static NSDictionary *qm_normalize(id obj) {
     if (![obj isKindOfClass:[NSDictionary class]]) return nil;
     NSDictionary *d = (NSDictionary *)obj;
@@ -1074,35 +1108,51 @@ static NSDictionary *qm_normalize(id obj) {
     // 已是内部 schema
     if ([d objectForKey:@"brand"]) return d;
 
-    // NoticeGuard 风格 → 内部 schema
-    id msgObj = [d objectForKey:@"msg"];
-    id btnsObj = [d objectForKey:@"btns"];
-    if (!msgObj && !btnsObj) return nil;
+    // ---- 识别按钮来源：新站 API 用 "buttons"，NoticeGuard 用 "btns" ----
+    id btnsObj = [d objectForKey:@"buttons"];
+    if (![btnsObj isKindOfClass:[NSArray class]]) btnsObj = nil;
+    id legacyBtns = [d objectForKey:@"btns"];
+    if (!btnsObj && [legacyBtns isKindOfClass:[NSArray class]]) btnsObj = legacyBtns;
+
+    // 新站 API 结构判定：存在 buttons 数组，或存在 policy/delay 字段
+    id policyObj = [d objectForKey:@"policy"];
+    id delayObj = [d objectForKey:@"delay"];
+    BOOL isApiShape = (btnsObj != nil) || (policyObj != nil) || (delayObj != nil);
+
+    if (!isApiShape && !legacyBtns) return nil;
 
     NSMutableDictionary *brand = [NSMutableDictionary dictionary];
     id t = [d objectForKey:@"title"];
     [brand setObject:(t ? t : @"") forKey:@"title"];
+    // 新站 API 的 msg 是正文（notice），NoticeGuard 的 msg 是 message——都放进 brand.message
+    id msgObj = [d objectForKey:@"msg"];
+    if (!msgObj) msgObj = [d objectForKey:@"message"];
     [brand setObject:(msgObj ? msgObj : @"") forKey:@"message"];
-    // 副标题：NoticeGuard 风格 subtitle → 内部 brand.subtitle
     id subObj = [d objectForKey:@"subtitle"];
     [brand setObject:(subObj ? subObj : @"") forKey:@"subtitle"];
     id c = [d objectForKey:@"color"];
     [brand setObject:(c ? c : @"") forKey:@"color"];
+    id bannerObj = [d objectForKey:@"banner"];
+    if (bannerObj) [brand setObject:bannerObj forKey:@"banner"];
 
     NSMutableArray *bs = [NSMutableArray array];
-    if ([btnsObj isKindOfClass:[NSArray class]]) {
+    if (btnsObj) {
         NSArray *arr = (NSArray *)btnsObj;
         for (NSUInteger i = 0; i < [arr count]; i++) {
             id b = [arr objectAtIndexedSubscript:i];
             if (![b isKindOfClass:[NSDictionary class]]) continue;
             NSString *bt = [b objectForKey:@"t"];
+            if (!bt) bt = [b objectForKey:@"title"];
             NSString *bv = [b objectForKey:@"v"];
+            if (!bv) bv = [b objectForKey:@"url"];
             NSString *ba = [b objectForKey:@"a"];
+            if (!ba) ba = [b objectForKey:@"action"];
             if (!bt && !bv) continue;
             NSMutableDictionary *nb = [NSMutableDictionary dictionary];
             [nb setObject:(bt ? bt : @"") forKey:@"title"];
             // 颜色：优先用 API 的 c；未给时按品牌双色分配（前橙后蓝）
             id bcObj = [b objectForKey:@"c"];
+            if (!bcObj) bcObj = [b objectForKey:@"color"];
             NSString *bc = [bcObj isKindOfClass:[NSString class]] ? (NSString *)bcObj : nil;
             if (!bc || [bc length] == 0) {
                 bc = (i >= 2) ? @"#2F86D9" : @"#D66920";
@@ -1123,15 +1173,43 @@ static NSDictionary *qm_normalize(id obj) {
         }
     }
 
+    // ---- 频率策略：新站 API 的 policy(0/1/2) → 内部 frequency.interval ----
+    //   0=always / 1=once / 2=everyN；everyN 数字存 frequency.everyN
+    NSMutableDictionary *freq = [NSMutableDictionary dictionary];
+    if (policyObj && [policyObj respondsToSelector:@selector(integerValue)]) {
+        NSInteger pol = [policyObj integerValue];
+        if (pol == 0) [freq setObject:@"always" forKey:@"interval"];
+        else if (pol == 2) [freq setObject:@"everyN" forKey:@"interval"];
+        else [freq setObject:@"once" forKey:@"interval"];
+    } else {
+        // 无 policy 字段：兜底 always（保证 API 结构缺失时不误伤）
+        [freq setObject:@"always" forKey:@"interval"];
+    }
+    id everyNObj = [d objectForKey:@"everyN"];
+    if (!everyNObj) everyNObj = [d objectForKey:@"every_n"];
+    NSInteger everyN = 1;
+    if (everyNObj && [everyNObj respondsToSelector:@selector(integerValue)]) everyN = [everyNObj integerValue];
+    if (everyN < 1) everyN = 1;
+    [freq setObject:[NSNumber numberWithInteger:everyN] forKey:@"everyN"];
+
     NSMutableDictionary *out = [NSMutableDictionary dictionary];
     [out setObject:brand forKey:@"brand"];
     [out setObject:bs forKey:@"buttons"];
+    [out setObject:freq forKey:@"frequency"];
     id f = [d objectForKey:@"footer"];
     [out setObject:(f ? f : @"") forKey:@"footer"];
     [out setObject:[NSNumber numberWithBool:YES] forKey:@"enabled"];
     id rv = [d objectForKey:@"revision"];
     if (!rv) rv = [d objectForKey:@"version"];
+    if (!rv) rv = [d objectForKey:@"contentHash"];
     if (rv) [out setObject:rv forKey:@"revision"];
+
+    // ---- 启动延迟（秒 0-30）：透传给 show 流程做 dispatch_after ----
+    if (delayObj && [delayObj respondsToSelector:@selector(integerValue)]) {
+        [out setObject:[NSNumber numberWithInteger:[delayObj integerValue]] forKey:@"delay"];
+    } else {
+        [out setObject:[NSNumber numberWithInteger:0] forKey:@"delay"];
+    }
     return out;
 }
 
@@ -1260,7 +1338,8 @@ static void qm_popup_init(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         QMManager *m = [QMManager shared];
-        if (!m.displayWindow) {
+        // 已调度过（含 delay 延迟中）则不再重复触发，避免重复拉取/重复弹
+        if (!m.displayWindow && !g_popupScheduled) {
             qm_log("POPUP 兜底触发（3s 后仍无窗口）");
             qm_show_now();
         }
