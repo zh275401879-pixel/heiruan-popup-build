@@ -6,7 +6,6 @@ on:
     paths:
       - '**.m'
       - '**.h'
-      - 'popup.json'
       - '.github/workflows/build_dylib.yml'
 
 jobs:
@@ -21,8 +20,8 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-path
           xcrun --sdk iphoneos --show-sdk-version
 
-      # 变体 1：静态版，配置内置（已验证过的形态）
-      - name: Compile (static / builtin config)
+      # 单一变体：始终走 API 配置，拉不到用极简兜底
+      - name: Compile dylib
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           clang -arch arm64 \
@@ -37,56 +36,16 @@ jobs:
             -o HeiruanPopup.dylib \
             QMPopup_v13.m
 
-      # 变体 2：远程配置优先，拉不到则回退内置（保证一定弹）
-      - name: Compile (remote config + builtin fallback)
-        run: |
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          clang -arch arm64 \
-            -isysroot "$SDK" \
-            -miphoneos-version-min=13.0 \
-            -fobjc-arc -O2 -DQM_USE_REAL_SDK -DQM_CFG_REMOTE=1 \
-            -dynamiclib \
-            -install_name QMPopup_v13.dylib \
-            -I . \
-            -framework UIKit -framework Foundation \
-            -framework QuartzCore -framework CoreGraphics \
-            -o HeiruanPopup_remote.dylib \
-            QMPopup_v13.m
-
-      # 变体 3：纯远程，编译期剔除全部内置文案
-      - name: Compile (remote only, no builtin)
-        run: |
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          clang -arch arm64 \
-            -isysroot "$SDK" \
-            -miphoneos-version-min=13.0 \
-            -fobjc-arc -O2 -DQM_USE_REAL_SDK \
-            -DQM_CFG_REMOTE=1 -DQM_CFG_NO_BUILTIN=1 \
-            -dynamiclib \
-            -install_name QMPopup_v13.dylib \
-            -I . \
-            -framework UIKit -framework Foundation \
-            -framework QuartzCore -framework CoreGraphics \
-            -o HeiruanPopup_remote_strict.dylib \
-            QMPopup_v13.m
-
       - name: Verify Mach-O
         run: |
-          for f in HeiruanPopup.dylib HeiruanPopup_remote.dylib HeiruanPopup_remote_strict.dylib; do
-            echo "===== $f"
-            file "$f"
-            lipo -info "$f"
-            echo "--- linked dylibs:"
-            otool -l "$f" | grep -E 'name /(System|usr)' || true
-            echo "--- builtin title string count:"
-            strings "$f" | grep -c "黑软 iPA" || true
-          done
+          file HeiruanPopup.dylib
+          lipo -info HeiruanPopup.dylib
+          otool -l HeiruanPopup.dylib | grep -E 'name /(System|usr)' || true
+          echo "--- 业务文案残留检查（应为 0）---"
+          strings HeiruanPopup.dylib | grep -c "黑软 iPA" || true
 
-      - name: Upload unsigned dylibs
+      - name: Upload unsigned dylib
         uses: actions/upload-artifact@v4
         with:
           name: HeiruanPopup_unsigned
-          path: |
-            HeiruanPopup.dylib
-            HeiruanPopup_remote.dylib
-            HeiruanPopup_remote_strict.dylib
+          path: HeiruanPopup.dylib
