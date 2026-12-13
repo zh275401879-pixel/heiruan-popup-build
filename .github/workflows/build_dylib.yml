@@ -1,4 +1,4 @@
-name: Build HeiruanPopup dylib (arm64, unsigned)
+name: Build & Deploy HeiruanPopup dylib (arm64, unsigned)
 
 on:
   workflow_dispatch:
@@ -15,13 +15,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Show SDK
-        run: |
-          xcrun --sdk iphoneos --show-sdk-path
-          xcrun --sdk iphoneos --show-sdk-version
-
-      # 单一变体：始终走 API 配置，拉不到用极简兜底
-      - name: Compile dylib
+      - name: Compile dylib (unsigned, arm64)
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           clang -arch arm64 \
@@ -29,23 +23,29 @@ jobs:
             -miphoneos-version-min=13.0 \
             -fobjc-arc -O2 -DQM_USE_REAL_SDK \
             -dynamiclib \
-            -install_name QMPopup_v13.dylib \
+            -install_name HeiruanPopup.dylib \
             -I . \
             -framework UIKit -framework Foundation \
             -framework QuartzCore -framework CoreGraphics \
             -o HeiruanPopup.dylib \
             QMPopup_v13.m
-
-      - name: Verify Mach-O
-        run: |
           file HeiruanPopup.dylib
-          lipo -info HeiruanPopup.dylib
-          otool -l HeiruanPopup.dylib | grep -E 'name /(System|usr)' || true
-          echo "--- 业务文案残留检查（应为 0）---"
-          strings HeiruanPopup.dylib | grep -c "黑软 iPA" || true
 
-      - name: Upload unsigned dylib
-        uses: actions/upload-artifact@v4
-        with:
-          name: HeiruanPopup_unsigned
-          path: HeiruanPopup.dylib
+      - name: Deploy to new site via SCP
+        env:
+          SSH_DEPLOY_KEY: ${{ secrets.SSH_DEPLOY_KEY }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST || '150.158.156.236' }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER || 'ubuntu' }}
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR || '/opt/dl-node/dylibs' }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          echo "$SSH_DEPLOY_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          # dylibs 目录属主为 $DEPLOY_USER，SCP 可直接写入
+          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no HeiruanPopup.dylib \
+            "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_DIR/HeiruanPopup.dylib"
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no \
+            "$DEPLOY_USER@$DEPLOY_HOST" "chmod 644 $DEPLOY_DIR/HeiruanPopup.dylib && ls -la $DEPLOY_DIR/HeiruanPopup.dylib"
+          echo "DEPLOYED sha256:"
+          shasum -a 256 HeiruanPopup.dylib
