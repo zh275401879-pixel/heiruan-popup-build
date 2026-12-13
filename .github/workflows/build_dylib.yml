@@ -1,0 +1,47 @@
+name: Build HeiruanPopup dylib (arm64, unsigned)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '**.m'
+      - '**.h'
+      - '.github/workflows/build_dylib.yml'
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show SDK
+        run: |
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Compile dylib (arm64, real iOS SDK)
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          clang -arch arm64 \
+            -isysroot "$SDK" \
+            -miphoneos-version-min=12.0 \
+            -fobjc-arc -O2 -DQM_USE_REAL_SDK \
+            -dynamiclib \
+            -install_name QMPopup_v13.dylib \
+            -I . \
+            -o HeiruanPopup.dylib \
+            QMPopup_v13.m
+
+      - name: Verify Mach-O
+        run: |
+          file HeiruanPopup.dylib
+          vtool -show HeiruanPopup.dylib || true
+          otool -l HeiruanPopup.dylib | grep -A2 LC_LOAD_DYLIB || true
+          lipo -info HeiruanPopup.dylib
+
+      - name: Upload unsigned dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: HeiruanPopup_unsigned
+          path: HeiruanPopup.dylib
