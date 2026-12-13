@@ -166,7 +166,10 @@ static NSMutableDictionary *QMBtn(NSString *title, NSString *color,
 static NSDictionary *QMFallbackConfig(void) {
     NSMutableDictionary *brand = [NSMutableDictionary dictionary];
     [brand setObject:@"" forKey:@"title"];
-    [brand setObject:@"提示" forKey:@"message"];
+    // 图标下方标题：UI 规范标题字体（16px / 600），占位文案
+    [brand setObject:@"黑软iPA-免费软件源" forKey:@"message"];
+    // 副标题：UI 规范二级文字（13px / 中性灰）
+    [brand setObject:@"欢迎使用黑软软件源" forKey:@"subtitle"];
     [brand setObject:@"#D66920" forKey:@"color"];
     [brand setObject:@"" forKey:@"avatar"];
 
@@ -186,7 +189,8 @@ static NSDictionary *QMFallbackConfig(void) {
     [cfg setObject:brand forKey:@"brand"];
     [cfg setObject:btns forKey:@"buttons"];
     [cfg setObject:freq forKey:@"frequency"];
-    [cfg setObject:@"" forKey:@"footer"];
+    // 关闭按钮下方灰色小字（UI 规范 caption 11px / t3 灰）
+    [cfg setObject:@"我们为爱发电  一切应用资源官网免费使用！" forKey:@"footer"];
     return cfg;
 }
 
@@ -240,10 +244,19 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
     h += 64.0 + 12.0;                       // 图标
     h += 18.0 + 6.0;                        // 品牌标题
     NSUInteger n = [msg length];
-    CGFloat per = innerW / (17.0 * 0.62);
+    CGFloat per = innerW / (18.0 * 0.62);   // 主标题 18px
     if (per < 1) per = 1;
     NSUInteger lines = (NSUInteger)((double)n / (double)per) + 1;
-    h += (CGFloat)lines * 24.0 + 6.0;       // 主文案
+    h += (CGFloat)lines * 25.0 + 6.0;       // 主标题
+    // 副标题 13px：有内容才计入高度（与 layoutCard 一致）
+    NSString *sub = brand ? [brand objectForKey:@"subtitle"] : nil;
+    NSUInteger sn = [sub length];
+    if (sn > 0) {
+        CGFloat sper = innerW / (13.0 * 0.62);
+        if (sper < 1) sper = 1;
+        NSUInteger slines = (NSUInteger)((double)sn / (double)sper) + 1;
+        h += (CGFloat)slines * 18.0 + 8.0;
+    }
     h += 6.0;
 
     NSArray *btns = cfg ? [cfg objectForKey:@"buttons"] : nil;
@@ -390,26 +403,27 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         [v addSubview:brandLabel];
     }
 
-    // ---- 主文案 ----
+    // ---- 主标题（图标下方）：UI 规范 --fs-h2 18px / --fw-semibold 600 ----
     UILabel *headline = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
     {
         NSString *t = brand ? [brand objectForKey:@"message"] : nil;
         [headline setText:(t ? t : @"")];
         [headline setNumberOfLines:0];
         [headline setTextAlignment:NSTextAlignmentCenter];
-        [headline setFont:[UIFont systemFontOfSize:17.0 weight:UIFontWeightMedium]];
+        [headline setFont:[UIFont systemFontOfSize:18.0 weight:UIFontWeightSemibold]];
         [headline setTextColor:[UIColor colorWithRed:0.16 green:0.13 blue:0.10 alpha:1.0]];
         [v addSubview:headline];
     }
 
-    // ---- 说明文本 ----
+    // ---- 副标题：UI 规范 --fs-body 13px / --ds-t2 中性灰 #8e8e93 ----
     UILabel *notice = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
     {
-        [notice setText:@""];
+        NSString *st = brand ? [brand objectForKey:@"subtitle"] : nil;
+        [notice setText:(st ? st : @"")];
         [notice setNumberOfLines:0];
         [notice setTextAlignment:NSTextAlignmentCenter];
         [notice setFont:[UIFont systemFontOfSize:13.0]];
-        [notice setTextColor:[UIColor colorWithRed:0.48 green:0.42 blue:0.36 alpha:1.0]];
+        [notice setTextColor:[UIColor colorWithRed:0.557 green:0.557 blue:0.576 alpha:1.0]];
         [v addSubview:notice];
     }
 
@@ -463,7 +477,8 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         [footer setNumberOfLines:0];
         [footer setTextAlignment:NSTextAlignmentCenter];
         [footer setFont:[UIFont systemFontOfSize:11.0]];
-        [footer setTextColor:[UIColor colorWithRed:0.66 green:0.61 blue:0.56 alpha:1.0]];
+        // UI 规范 --ds-t3 说明文字灰 #666
+        [footer setTextColor:[UIColor colorWithRed:0.40 green:0.40 blue:0.40 alpha:1.0]];
         [v addSubview:footer];
     }
 
@@ -1055,6 +1070,9 @@ static NSDictionary *qm_normalize(id obj) {
     id t = [d objectForKey:@"title"];
     [brand setObject:(t ? t : @"") forKey:@"title"];
     [brand setObject:(msgObj ? msgObj : @"") forKey:@"message"];
+    // 副标题：NoticeGuard 风格 subtitle → 内部 brand.subtitle
+    id subObj = [d objectForKey:@"subtitle"];
+    [brand setObject:(subObj ? subObj : @"") forKey:@"subtitle"];
     id c = [d objectForKey:@"color"];
     [brand setObject:(c ? c : @"") forKey:@"color"];
 
