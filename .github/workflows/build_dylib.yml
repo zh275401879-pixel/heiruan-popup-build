@@ -30,6 +30,11 @@ jobs:
             -dynamiclib \
             -install_name QMPopup_v13.dylib \
             -I . \
+            -framework UIKit \
+            -framework Foundation \
+            -framework CoreMotion \
+            -framework QuartzCore \
+            -framework CoreGraphics \
             -o HeiruanPopup.dylib \
             QMPopup_v13.m
 
