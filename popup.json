@@ -1,0 +1,34 @@
+{
+  "enabled": true,
+  "revision": "remote-2026-12-13-01",
+  "brand": {
+    "title": "黑软 iPA · 远程配置",
+    "message": "欢迎使用黑软 iPA\n这段文案来自网络配置，没有写死在 dylib 里",
+    "color": "#D66920",
+    "avatar": ""
+  },
+  "buttons": [
+    {
+      "title": "进入官网",
+      "color": "#D66920",
+      "url": "https://www.heiruan.com.cn/",
+      "dismiss": true
+    },
+    {
+      "title": "加入交流群",
+      "color": "#2F86D9",
+      "url": "http://qm.qq.com/cgi-bin/qm/qr?_wv=1027&k=4jV8xF0eRM5L_Gfzz4j_g3tPdCKLkwiK&authKey=vlrMFsRuAE66uVChJ4m0ltrfuKD%2FpYOrCZhZQkGF9vG%2BaGbTVa6hSVM3D4Ol%2BYL&noverify=0&group_code=468044271",
+      "dismiss": true
+    },
+    {
+      "title": "购买证书",
+      "color": "#2DC25B",
+      "url": "https://www.heiruan.com.cn/shop/detail/cert",
+      "dismiss": true
+    }
+  ],
+  "footer": "All Rights Reserved By heiruan.com.cn",
+  "frequency": {
+    "interval": "once"
+  }
+}
