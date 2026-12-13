@@ -60,6 +60,12 @@
 // ============================================================================
 // 一、纯 libSystem 日志（不依赖 UIKit，dylib 一被加载就能落盘）
 // ============================================================================
+#ifdef QM_USE_REAL_SDK
+#import <stdio.h>
+#import <unistd.h>
+#import <dlfcn.h>
+#import <stdarg.h>
+#else
 extern int    open(const char *, int, ...);
 extern long   write(int, const void *, unsigned long);
 extern int    snprintf(char *, unsigned long, const char *, ...);
@@ -68,7 +74,7 @@ extern void  *dlsym(void *, const char *);
 extern char  *getenv(const char *);
 extern char  *strncpy(char *, const char *, unsigned long);
 extern int    getpid(void);
-
+#endif
 #define QM_RTLD ((void *)-2L)
 
 static int g_pfd = -1;
