@@ -1,23 +1,11 @@
 // ============================================================================
 // QMPopup_v13.m —— 按原包 RemotePopup.dylib 的结构实现
 //
-// 原包（WasteCat.app/RemotePopup.dylib，177,168 B，thin arm64，minos 13.0）的形态：
-//   LC_LOAD_DYLIB × 8 具名绑定（UIKit / Foundation / CoreMotion / QuartzCore /
-//   CoreGraphics / libobjc.A / libSystem.B / CoreFoundation）
-//
-// 本文件逐一对齐它的五个类与调用链：
-//
-//   RPCardPresentation : UIPresentationController   -> QMCardPresentation
-//   RPCardTransition                               -> QMCardTransition
-//   RPPopup : UIViewController                     -> QMPopup
-//   RPDeviceOverlay : UIViewController              -> QMDeviceOverlay
-//   RPManager                                      -> QMManager
-//
 // 编译开关：
-//   QM_USE_REAL_SDK  —— 用真 iOS SDK（CI），跳过 stub 补充声明
-//   QM_ENABLE_MOTION —— 启用 CoreMotion 轻微 3D 倾斜
-//   QM_CFG_REMOTE    —— 配置从远程 JSON 拉取（失败可回退内置）
-//   QM_CFG_NO_BUILTIN—— 编译期剔除内置文案，二进制不留写死配置
+//   QM_USE_REAL_SDK   —— 用真 iOS SDK（CI），跳过 stub 补充声明
+//   QM_ENABLE_MOTION  —— 启用 CoreMotion 轻微 3D 倾斜
+//   QM_CFG_REMOTE     —— 配置从远程 JSON 拉取（失败可回退内置）
+//   QM_CFG_NO_BUILTIN —— 编译期剔除内置文案，二进制不留写死配置
 // ============================================================================
 
 #import <UIKit/UIKit.h>
@@ -102,7 +90,7 @@ static void qm_log(const char *fmt, ...) {
 
 // ============================================================================
 // 二、配置 schema
-//    enabled / revision / frequency{interval} /
+//    enabled / revision / frequency{interval, everyN} /
 //    brand{title, message, color, avatar} /
 //    buttons[{title, color, url, dismiss}] / footer
 // ============================================================================
@@ -112,6 +100,7 @@ static NSString *const QM_BUY_URL   = @"https://www.heiruan.com.cn/shop/detail/c
 static NSString *const QM_CONFIG_URL = @"https://www.heiruan.com.cn/api/popup.json";
 
 static NSString *const QM_SHOWN_KEY = @"qm.popup.v13.shown";
+static NSString *const QM_COUNT_KEY = @"qm.popup.v13.launchCount";
 
 static NSDictionary *QMBuiltinConfig(void) {
 #if QM_CFG_NO_BUILTIN
@@ -585,7 +574,6 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
     self.motion = mm;
     [mm setAccelerometerUpdateInterval:0.12];
     if ([mm isAccelerometerAvailable]) {
-        // 真 SDK 关键点：参数类型是 NSOperationQueue *，绝非 dispatch_queue_t
         __weak QMDeviceOverlay *weakSelf = self;
         [mm startAccelerometerUpdatesToQueue:[NSOperationQueue mainQueue]
                                 withHandler:^(CMAccelerometerData *d, NSError *err) {
@@ -628,7 +616,6 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
     if (!v) return;
     CGRect b = [v bounds];
     CGFloat W = b.size.width;
-    // bounds 未就绪时直接返回，否则高度会被算成负数，卡片变成 0 高度
     if (W < 60.0 || b.size.height < 80.0) return;
 
     QMPopup *card = self.card;
@@ -806,7 +793,6 @@ static QMManager *g_manager = nil;
     ov.card = popup;
 
     [win setRootViewController:ov];
-    // 关键：只用 setHidden:NO 在部分 iOS 版本上不足以让自建 window 可见
     [win makeKeyAndVisible];
     [win layoutIfNeeded];
 
@@ -860,9 +846,48 @@ static void qm_show_with_cfg(NSDictionary *cfg) {
     QMManager *m = [QMManager shared];
     m.config = cfg;
 
+    // ---- 频率策略：完全由配置的 frequency 决定，改 JSON 即生效，无需重发 dylib ----
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    [d setBool:NO forKey:QM_SHOWN_KEY];
-    [d synchronize];
+
+    // 本次启动只统计一次（3s 兜底可能重复调用本函数）
+    static int g_launchCounted = 0;
+    NSInteger launchCount = (NSInteger)[d integerForKey:QM_COUNT_KEY];
+    if (!g_launchCounted) {
+        g_launchCounted = 1;
+        launchCount += 1;
+        [d setInteger:launchCount forKey:QM_COUNT_KEY];
+        [d synchronize];
+    }
+
+    NSDictionary *freq = [cfg objectForKey:@"frequency"];
+    NSString *interval = nil;
+    NSInteger everyN = 1;
+    if (freq && [freq isKindOfClass:[NSDictionary class]]) {
+        id iv = [freq objectForKey:@"interval"];
+        if (iv && [iv isKindOfClass:[NSString class]]) interval = (NSString *)iv;
+        id en = [freq objectForKey:@"everyN"];
+        if (en && [en respondsToSelector:@selector(integerValue)]) everyN = [en integerValue];
+    }
+    if (!interval) interval = @"once";
+    if (everyN < 1) everyN = 1;
+
+    BOOL shouldShow = YES;
+    if ([interval isEqualToString:@"always"]) {
+        shouldShow = YES;
+    } else if ([interval isEqualToString:@"everyN"]) {
+        shouldShow = (((launchCount - 1) % everyN) == 0);
+    } else {
+        shouldShow = ([d boolForKey:QM_SHOWN_KEY] == NO);
+    }
+
+    qm_log("POPUP 频率 interval=%s everyN=%d launch=%d shown=%d -> %s",
+           [interval UTF8String], (int)everyN, (int)launchCount,
+           (int)[d boolForKey:QM_SHOWN_KEY], shouldShow ? "弹" : "跳过");
+
+    if (!shouldShow) {
+        [[UIPasteboard generalPasteboard] setString:@"QM15-SKIP 按频率策略跳过（本次不弹）"];
+        return;
+    }
 
     id rev = [cfg objectForKey:@"revision"];
     qm_log("POPUP 准备弹出 rev=%s", rev ? [[rev description] UTF8String] : "-");
@@ -870,7 +895,6 @@ static void qm_show_with_cfg(NSDictionary *cfg) {
 }
 
 #if QM_CFG_REMOTE
-// 配置地址：优先自有域名静态文件，其次两个 GitHub CDN 镜像（同一份文件）
 static NSArray *qm_cfg_urls(void) {
     static NSArray *a = nil;
     if (!a) {
@@ -883,7 +907,6 @@ static NSArray *qm_cfg_urls(void) {
     return a;
 }
 
-// 把远端 JSON 归一化成内部 schema；兼容 {code,data:{}} 包装与 NoticeGuard 风格
 static NSDictionary *qm_normalize(id obj) {
     if (![obj isKindOfClass:[NSDictionary class]]) return nil;
     NSDictionary *d = (NSDictionary *)obj;
@@ -932,6 +955,8 @@ static NSDictionary *qm_normalize(id obj) {
     id rv = [d objectForKey:@"revision"];
     if (!rv) rv = [d objectForKey:@"version"];
     if (rv) [out setObject:rv forKey:@"revision"];
+    id fq = [d objectForKey:@"frequency"];
+    if (fq) [out setObject:fq forKey:@"frequency"];
     return out;
 }
 
@@ -1012,7 +1037,6 @@ static void qm_popup_init(void) {
         [[UIPasteboard generalPasteboard] setString:@"QM15-1 插件已被dyld加载"];
     });
 
-    // 主路径：等 App 完成启动再弹（构造阶段 scene 还没 active）
     [[NSNotificationCenter defaultCenter]
         addObserverForName:@"UIApplicationDidFinishLaunchingNotification"
                     object:nil
@@ -1025,7 +1049,6 @@ static void qm_popup_init(void) {
         });
     }];
 
-    // 兜底：通知没走通时，3 秒后再试一次
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         QMManager *m = [QMManager shared];
