@@ -1,14 +1,11 @@
 // ============================================================================
-// QMPopup_v13.m —— HeiruanPopup 弹窗插件（纯 API 模式）
+// QMPopup_v13.m — HeiruanPopup 弹窗插件（纯 API 模式）
 //
-// 设计原则：
-//   1. dylib 内不包含任何业务文案（标题/正文/按钮文字/链接/页脚全部来自 API）
+// 原则：
+//   1. dylib 内不含任何业务文案（标题/正文/按钮/链接/页脚全部来自 API）
 //   2. 只有 API 返回有效配置时才渲染真实内容
-//   3. API 失败且无缓存时，走极简兜底：只显示“提示”+“我知道了”
-//
-// 编译开关：
-//   QM_USE_REAL_SDK   —— 用真 iOS SDK（CI），跳过 stub 补充声明
-//   QM_ENABLE_MOTION  —— 启用 CoreMotion 轻微 3D 倾斜（默认关）
+//   3. API 失败时：本地缓存 → 极简兜底（仅“提示”+“我知道了”）
+//   4. 所有 UI 创建必须在主队列，NSURLSession 回调必须切回主线程
 // ============================================================================
 
 #import <UIKit/UIKit.h>
@@ -24,7 +21,7 @@
 #import "qm_logo.h"
 
 // ============================================================================
-// 一、纯 libSystem 日志
+// 一、日志
 // ============================================================================
 #ifdef QM_USE_REAL_SDK
 #import <stdio.h>
@@ -93,13 +90,7 @@ static void qm_log(const char *fmt, ...) {
 
 // ============================================================================
 // 二、配置
-//
-// 原则：dylib 内不写死任何业务文案。
-//   - 只有 API 返回有效配置时才渲染真实内容
-//   - API 失败且无缓存时，走「极简兜底」：只有一句“提示”和一个“我知道了”
 // ============================================================================
-
-// 配置 API 地址（新站）。appKey 由流水线注入时替换。
 static NSString *const QM_API_BASE = @"https://www.heiruan.com.cn";
 static NSString *const QM_API_PATH = @"/api/popup/config";
 static NSString *const QM_APP_KEY  = @"idst";
@@ -107,7 +98,7 @@ static NSString *const QM_APP_KEY  = @"idst";
 static NSString *const QM_SHOWN_KEY = @"qm.popup.v13.shown";
 static NSString *const QM_COUNT_KEY = @"qm.popup.v13.launchCount";
 
-// 极简兜底：不含任何业务文案，只有“提示”和一个关闭按钮
+// 极简兜底：不含业务文案，只有“提示”和一个关闭按钮
 static NSDictionary *QMFallbackConfig(void) {
     NSMutableDictionary *brand = [NSMutableDictionary dictionary];
     [brand setObject:@"" forKey:@"title"];
@@ -141,18 +132,19 @@ static NSDictionary *QMFallbackConfig(void) {
 // 三、小工具
 // ============================================================================
 static UIColor *QMColorHex(NSString *hex) {
-    if (!hex || [hex length] == 0) return [UIColor colorWithRed:0.84 green:0.41 blue:0.13 alpha:1.0];
+    // 配置未给颜色时的中性兜底（不是业务色）
+    if (!hex || [hex length] == 0) return [UIColor colorWithRed:0.42 green:0.42 blue:0.42 alpha:1.0];
     NSString *s = [hex hasPrefix:@"#"] ? [hex substringFromIndex:1] : hex;
     unsigned long v = 0;
     const char *p = [s UTF8String];
-    if (!p) return [UIColor colorWithRed:0.84 green:0.41 blue:0.13 alpha:1.0];
+    if (!p) return [UIColor colorWithRed:0.42 green:0.42 blue:0.42 alpha:1.0];
     while (*p) {
         char c = *p++;
         v <<= 4;
         if (c >= '0' && c <= '9') v |= (unsigned long)(c - '0');
         else if (c >= 'a' && c <= 'f') v |= (unsigned long)(c - 'a' + 10);
         else if (c >= 'A' && c <= 'F') v |= (unsigned long)(c - 'A' + 10);
-        else return [UIColor colorWithRed:0.84 green:0.41 blue:0.13 alpha:1.0];
+        else return [UIColor colorWithRed:0.42 green:0.42 blue:0.42 alpha:1.0];
     }
     return [UIColor colorWithRed:((v >> 16) & 0xff) / 255.0
                            green:((v >> 8) & 0xff) / 255.0
@@ -737,7 +729,7 @@ static QMManager *g_manager = nil;
 - (void)show:(NSDictionary *)cfg {
     if (![self valid:cfg]) {
         qm_log("MANAGER show 配置无效，跳过");
-        [[UIPasteboard generalPasteboard] setString:@"QM16-E1 配置校验未通过"];
+        [[UIPasteboard generalPasteboard] setString:@"QM17-E1 配置校验未通过"];
         return;
     }
 
@@ -749,7 +741,7 @@ static QMManager *g_manager = nil;
             self.retryCount++;
             qm_log("MANAGER 暂无前台 scene，第 %d 次重试", (int)self.retryCount);
             char _b[96];
-            snprintf(_b, sizeof(_b), "QM16-2 等待App进前台(第%d次重试)", (int)self.retryCount);
+            snprintf(_b, sizeof(_b), "QM17-2 等待App进前台(第%d次重试)", (int)self.retryCount);
             [[UIPasteboard generalPasteboard] setString:[NSString stringWithUTF8String:_b]];
             __weak QMManager *ws = self;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
@@ -767,7 +759,7 @@ static QMManager *g_manager = nil;
     UIWindow *win = [[UIWindow alloc] initWithWindowScene:scene];
     if (!win) {
         qm_log("MANAGER 建 window 失败");
-        [[UIPasteboard generalPasteboard] setString:@"QM16-E3 UIWindow创建失败"];
+        [[UIPasteboard generalPasteboard] setString:@"QM17-E3 UIWindow创建失败"];
         return;
     }
     [win setFrame:bounds];
@@ -802,7 +794,7 @@ static QMManager *g_manager = nil;
     {
         char _pb[192];
         UIView *cv1 = [popup view];
-        snprintf(_pb, sizeof(_pb), "QM16-OK win h=%d key=%d %.0fx%.0f card=%.0fx%.0f",
+        snprintf(_pb, sizeof(_pb), "QM17-OK win h=%d key=%d %.0fx%.0f card=%.0fx%.0f",
                  (int)[win isHidden], (int)[win isKeyWindow],
                  win.frame.size.width, win.frame.size.height,
                  cv1 ? cv1.frame.size.width : 0.0, cv1 ? cv1.frame.size.height : 0.0);
@@ -816,7 +808,6 @@ static QMManager *g_manager = nil;
 }
 
 - (void)poll {
-    // 配置拉取已统一在 qm_try_url 中完成，这里保留接口不再重复请求
     if (self.loading) return;
     self.loading = YES;
     qm_log("MANAGER poll 跳过（配置由启动流程统一拉取）");
@@ -831,13 +822,12 @@ static QMManager *g_manager = nil;
 static void qm_show_with_cfg(NSDictionary *cfg) {
     if (!cfg) {
         qm_log("POPUP 无可用配置，放弃弹出");
-        [[UIPasteboard generalPasteboard] setString:@"QM16-E8 无可用配置，未弹窗"];
+        [[UIPasteboard generalPasteboard] setString:@"QM17-E8 无可用配置，未弹窗"];
         return;
     }
     QMManager *m = [QMManager shared];
     m.config = cfg;
 
-    // ---- 频率策略：由配置的 frequency 决定 ----
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
 
     static int g_launchCounted = 0;
@@ -875,7 +865,7 @@ static void qm_show_with_cfg(NSDictionary *cfg) {
            (int)[d boolForKey:QM_SHOWN_KEY], shouldShow ? "弹" : "跳过");
 
     if (!shouldShow) {
-        [[UIPasteboard generalPasteboard] setString:@"QM16-SKIP 按频率策略跳过（本次不弹）"];
+        [[UIPasteboard generalPasteboard] setString:@"QM17-SKIP 按频率策略跳过（本次不弹）"];
         return;
     }
 
@@ -884,7 +874,6 @@ static void qm_show_with_cfg(NSDictionary *cfg) {
     [m show:cfg];
 }
 
-// 配置地址：新站 API（唯一来源）。appKey 区分产品线。
 static NSArray *qm_cfg_urls(void) {
     static NSArray *a = nil;
     if (!a) {
@@ -896,7 +885,6 @@ static NSArray *qm_cfg_urls(void) {
     return a;
 }
 
-// 把 API 返回归一化成内部 schema；兼容 {code,data:{}} 包装与扁平结构
 static NSDictionary *qm_normalize(id obj) {
     if (![obj isKindOfClass:[NSDictionary class]]) return nil;
     NSDictionary *d = (NSDictionary *)obj;
@@ -955,12 +943,50 @@ static NSDictionary *qm_normalize(id obj) {
     return out;
 }
 
+// ---- 本地缓存：API 成功后落盘，失败时优先使用，最后才极简兜底 ----
+static NSString *qm_cache_path(void) {
+    const char *h = qm_home();
+    if (!h) return nil;
+    char p[640];
+    snprintf(p, sizeof(p), "%s/Documents/qm_popup_cache.json", h);
+    return [NSString stringWithUTF8String:p];
+}
+
+static void qm_cache_write(NSData *d) {
+    if (!d || [d length] == 0) return;
+    NSString *p = qm_cache_path();
+    if (!p) return;
+    BOOL ok = [d writeToFile:p atomically:YES];
+    qm_log("CFG 缓存写入%s", ok ? "成功" : "失败");
+}
+
+static NSDictionary *qm_cache_read(void) {
+    NSString *p = qm_cache_path();
+    if (!p) return nil;
+    NSData *d = [NSData dataWithContentsOfFile:p];
+    if (!d || [d length] == 0) return nil;
+    NSError *e = nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:&e];
+    NSDictionary *cfg = qm_normalize(obj);
+    qm_log("CFG 缓存读取%s", cfg ? "命中" : "不可用");
+    return cfg;
+}
+
 static void qm_try_url(NSUInteger idx) {
     NSArray *urls = qm_cfg_urls();
     if (idx >= [urls count]) {
-        qm_log("CFG 全部地址均失败，使用极简兜底");
-        [[UIPasteboard generalPasteboard] setString:@"QM16-FBK 远程失败，极简兜底"];
-        qm_show_with_cfg(QMFallbackConfig());
+        // 关键：NSURLSession 回调在后台队列，UI 必须切回主队列创建
+        qm_log("CFG 全部地址均失败，准备回退");
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSDictionary *cached = qm_cache_read();
+            if (cached) {
+                [[UIPasteboard generalPasteboard] setString:@"QM17-CACHE 远程失败，用本地缓存"];
+                qm_show_with_cfg(cached);
+            } else {
+                [[UIPasteboard generalPasteboard] setString:@"QM17-FBK 远程失败，极简兜底"];
+                qm_show_with_cfg(QMFallbackConfig());
+            }
+        });
         return;
     }
 
@@ -998,6 +1024,7 @@ static void qm_try_url(NSUInteger idx) {
 
         if (cfg) {
             qm_log("CFG 使用远程配置[%d] 成功", (int)idx);
+            qm_cache_write(data);
             dispatch_async(dispatch_get_main_queue(), ^{
                 qm_show_with_cfg(cfg);
             });
@@ -1009,17 +1036,16 @@ static void qm_try_url(NSUInteger idx) {
 }
 
 static void qm_show_now(void) {
-    // 始终走远程配置；拉不到会自动回退到极简兜底
     qm_try_url(0);
 }
 
 __attribute__((constructor))
 static void qm_popup_init(void) {
     qm_log_open();
-    qm_log("=== POPUP MODULE v16 STARTED pid=%d ===", getpid());
+    qm_log("=== POPUP MODULE v17 STARTED pid=%d ===", getpid());
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[UIPasteboard generalPasteboard] setString:@"QM16-1 插件已被dyld加载"];
+        [[UIPasteboard generalPasteboard] setString:@"QM17-1 插件已被dyld加载"];
     });
 
     [[NSNotificationCenter defaultCenter]
@@ -1034,11 +1060,11 @@ static void qm_popup_init(void) {
         });
     }];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         QMManager *m = [QMManager shared];
         if (!m.displayWindow) {
-            qm_log("POPUP 兜底触发（3s 后仍无窗口）");
+            qm_log("POPUP 兜底触发（4s 后仍无窗口）");
             qm_show_now();
         }
     });
