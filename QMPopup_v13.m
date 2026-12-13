@@ -65,6 +65,7 @@
 #import <unistd.h>
 #import <dlfcn.h>
 #import <stdarg.h>
+#import <objc/runtime.h>
 #else
 extern int    open(const char *, int, ...);
 extern long   write(int, const void *, unsigned long);
@@ -75,6 +76,7 @@ extern char  *getenv(const char *);
 extern char  *strncpy(char *, const char *, unsigned long);
 extern int    getpid(void);
 #endif
+
 #define QM_RTLD ((void *)-2L)
 
 static int g_pfd = -1;
@@ -750,7 +752,7 @@ static QMManager *g_manager = nil;
     id fallback = nil;
     for (NSUInteger i = 0; i < [arr count]; i++) {
         id s = [arr objectAtIndexedSubscript:i];
-        if (![s isKindOfClass:(__bridge Class)objc_getClass("UIWindowScene")]) continue;
+        if (![s isKindOfClass:objc_getClass("UIWindowScene")]) continue;
         NSInteger st = [s activationState];
         if (st == UISceneActivationStateForegroundActive) return s;
         if (st == UISceneActivationStateForegroundInactive) fallback = s;
