@@ -1,6 +1,6 @@
 {
   "enabled": true,
-  "revision": "remote-2026-12-13-01",
+  "revision": "remote-2026-12-13-02",
   "brand": {
     "title": "黑软 iPA · 远程配置",
     "message": "欢迎使用黑软 iPA\n这段文案来自网络配置，没有写死在 dylib 里",
@@ -29,6 +29,7 @@
   ],
   "footer": "All Rights Reserved By heiruan.com.cn",
   "frequency": {
-    "interval": "once"
+    "interval": "always",
+    "everyN": 3
   }
 }
