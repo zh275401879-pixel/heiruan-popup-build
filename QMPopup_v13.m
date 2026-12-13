@@ -47,7 +47,9 @@
 
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#if QM_ENABLE_MOTION
 #import <CoreMotion/CoreMotion.h>
+#endif
 #import <QuartzCore/QuartzCore.h>
 // 真 iOS SDK（GitHub Actions macos runner）下 QM_USE_REAL_SDK 已定义：
 // 系统 SDK 头文件齐全，跳过 stub 补充声明，避免 duplicate interface 冲突。
@@ -580,7 +582,9 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
 
 @interface QMDeviceOverlay : UIViewController
 @property (nonatomic, strong) QMPopup *card;
+#if QM_ENABLE_MOTION
 @property (nonatomic, strong) CMMotionManager *motion;
+#endif
 @property (nonatomic, strong) UIView *container;
 @property (nonatomic) NSInteger physical;
 @property (nonatomic) double tiltX;
@@ -615,28 +619,33 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
     UIDevice *dev = [UIDevice currentDevice];
     self.physical = dev ? [dev orientation] : 1;
 
+#if QM_ENABLE_MOTION
     CMMotionManager *mm = [[CMMotionManager alloc] init];
     self.motion = mm;
     [mm setAccelerometerUpdateInterval:0.12];
     if ([mm isAccelerometerAvailable]) {
+        // 真 SDK 关键点：这里的参数类型是 NSOperationQueue *，
+        // 绝不是 dispatch_queue_t（传 dispatch queue 会让 CoreMotion 在
+        // MotionThread 上发 addOperation* 时抛 doesNotRecognizeSelector -> SIGABRT）
         __weak QMDeviceOverlay *weakSelf = self;
-        [mm startAccelerometerUpdatesToQueue:dispatch_get_main_queue()
-                                withHandler:^(CMAccelerometerData *d, id err) {
+        [mm startAccelerometerUpdatesToQueue:[NSOperationQueue mainQueue]
+                                withHandler:^(CMAccelerometerData *d, NSError *err) {
             QMDeviceOverlay *ss = weakSelf;
             if (!ss || !d) return;
             CMAcceleration a = [d acceleration];
             ss.tiltX = a.x;
             ss.tiltY = a.y;
             UIView *pv = [ss view];
-            if (pv) { [pv setNeedsLayout]; [pv layoutIfNeeded]; }
+            if (pv) [pv setNeedsLayout];   // 只标脏，不在传感器回调里强制同步布局
         }];
     }
+    qm_log("OVERLAY 加速度计=%d", (int)[mm isAccelerometerAvailable]);
+#endif
     [dev beginGeneratingDeviceOrientationNotifications];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(deviceChanged:)
                                                  name:QM_ORIENT_KEY
                                                object:nil];
-    qm_log("OVERLAY 加速度计=%d", (int)[mm isAccelerometerAvailable]);
 
     // window 刚建好时 bounds 可能还是 0，这里主动量一次；系统随后还会再布局一次
     [v setNeedsLayout];
@@ -679,6 +688,7 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
     [card layoutCard];
 
     // 轻微 3D 倾斜：角度限制在 ±6°，避免晕眩也避免露出背面
+#if QM_ENABLE_MOTION
     double ax = self.tiltY;
     double ay = self.tiltX;
     if (ax > 0.5) ax = 0.5;
@@ -691,14 +701,17 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
         [l setTransform:t];
         (void)ay;
     }
+#endif
     qm_log("OVERLAY 布局 card=(%.1f,%.1f,%.1f,%.1f)", cv.frame.origin.x, cv.frame.origin.y,
            cv.frame.size.width, cv.frame.size.height);
 }
 
 - (void)removeOverlay {
     qm_log("OVERLAY removeOverlay");
+#if QM_ENABLE_MOTION
     CMMotionManager *mm = self.motion;
     if (mm) { [mm stopAccelerometerUpdates]; self.motion = nil; }
+#endif
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [[UIDevice currentDevice] endGeneratingDeviceOrientationNotifications];
     QMPopup *card = self.card;
