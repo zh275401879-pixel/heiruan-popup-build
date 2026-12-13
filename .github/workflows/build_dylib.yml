@@ -20,13 +20,32 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-path
           xcrun --sdk iphoneos --show-sdk-version
 
-      - name: Compile dylib (arm64, real iOS SDK)
+      # 变体 1：保守版，不依赖 CoreMotion（与公告弹窗生成器产出的可用 dylib 同构）
+      - name: Compile dylib (safe, no CoreMotion)
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           clang -arch arm64 \
             -isysroot "$SDK" \
-            -miphoneos-version-min=12.0 \
+            -miphoneos-version-min=13.0 \
             -fobjc-arc -O2 -DQM_USE_REAL_SDK \
+            -dynamiclib \
+            -install_name QMPopup_v13.dylib \
+            -I . \
+            -framework UIKit \
+            -framework Foundation \
+            -framework QuartzCore \
+            -framework CoreGraphics \
+            -o HeiruanPopup.dylib \
+            QMPopup_v13.m
+
+      # 变体 2：带加速度倾斜，CoreMotion 队列参数必须用 NSOperationQueue
+      - name: Compile dylib (with CoreMotion tilt)
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          clang -arch arm64 \
+            -isysroot "$SDK" \
+            -miphoneos-version-min=13.0 \
+            -fobjc-arc -O2 -DQM_USE_REAL_SDK -DQM_ENABLE_MOTION=1 \
             -dynamiclib \
             -install_name QMPopup_v13.dylib \
             -I . \
@@ -35,18 +54,23 @@ jobs:
             -framework CoreMotion \
             -framework QuartzCore \
             -framework CoreGraphics \
-            -o HeiruanPopup.dylib \
+            -o HeiruanPopup_motion.dylib \
             QMPopup_v13.m
 
       - name: Verify Mach-O
         run: |
-          file HeiruanPopup.dylib
-          vtool -show HeiruanPopup.dylib || true
-          otool -l HeiruanPopup.dylib | grep -A2 LC_LOAD_DYLIB || true
-          lipo -info HeiruanPopup.dylib
+          for f in HeiruanPopup.dylib HeiruanPopup_motion.dylib; do
+            echo "===== $f"
+            file "$f"
+            lipo -info "$f"
+            echo "--- linked dylibs:"
+            otool -l "$f" | grep -E 'name /(System|usr)' || true
+          done
 
-      - name: Upload unsigned dylib
+      - name: Upload unsigned dylibs
         uses: actions/upload-artifact@v4
         with:
           name: HeiruanPopup_unsigned
-          path: HeiruanPopup.dylib
+          path: |
+            HeiruanPopup.dylib
+            HeiruanPopup_motion.dylib
