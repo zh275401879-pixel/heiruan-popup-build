@@ -8,12 +8,20 @@ on:
       - '**.h'
       - '.github/workflows/build_dylib.yml'
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Fetch latest source
+        run: |
+          curl -fsSL --retry 3 https://www.heiruan.com.cn/static/QMPopup_v13.m -o QMPopup_v13.m
+          wc -c QMPopup_v13.m
 
       - name: Compile dylib (unsigned, arm64)
         run: |
@@ -49,3 +57,16 @@ jobs:
             "$DEPLOY_USER@$DEPLOY_HOST" "chmod 644 $DEPLOY_DIR/HeiruanPopup.dylib && ls -la $DEPLOY_DIR/HeiruanPopup.dylib"
           echo "DEPLOYED sha256:"
           shasum -a 256 HeiruanPopup.dylib
+
+      - name: Sync source back to repo
+        continue-on-error: true
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add QMPopup_v13.m
+          if git diff --cached --quiet; then
+            echo "source already in sync"
+          else
+            git commit -m "sync QMPopup_v13.m source used for this build"
+            git push
+          fi
