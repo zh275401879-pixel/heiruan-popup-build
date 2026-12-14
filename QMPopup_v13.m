@@ -643,8 +643,10 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
             [v addSubview:blk];
             self.iconView = blk;
         }
+    } else if (tpl == 3) {
+        // 模板 3：不显示圆形图标（头部只展示海报横幅）
+        self.iconView = nil;
     } else {
-        // 0 iOS 弹窗：深色圆形 + 📢（上传图优先）
         if (custom) {
             UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 48, 48)];
             [iv setImage:custom];
@@ -694,6 +696,8 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         [bt setFont:[UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold]];
         [bt setTextColor:[UIColor whiteColor]];
         [bt setTextAlignment:NSTextAlignmentCenter];
+        CALayer *btl = [bt layer];
+        if (btl) [btl setZPosition:2.0]; // 确保文字在海报图片上方
         [banner addSubview:bt];
         [v addSubview:banner];
         self.bannerLabel = (UILabel *)banner;   // 复用属性承载 banner 容器
@@ -904,7 +908,7 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
     UILabel *footerLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
     {
         NSString *ft = QMStr(cfg, @"footer");
-        if (tpl == 4 && [ft length] == 0) ft = @"Developed 🧡 黑软 | All Rights Reserved By #aaa.cn";
+        // 无配置时不显示页脚（不再硬编码兜底文案）
         [footerLabel setText:ft];
         [footerLabel setNumberOfLines:0];
         [footerLabel setTextAlignment:NSTextAlignmentCenter];
@@ -1021,16 +1025,46 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
                 [self.bodyLabel setFrame:CGRectMake(padX, y, innerW, h)];
                 y += h + 10.0;
             } else if (self.bodyLabel) [self.bodyLabel setFrame:CGRectMake(padX, y, innerW, 0)];
-            for (NSUInteger i = 0; i < n; i++) {
-                UIButton *b0 = [btns objectAtIndexedSubscript:i];
-                [b0 setFrame:CGRectMake(padX, y, innerW, 36.0)];
-                y += 36.0 + 8.0;
-            }
-            if (n > 0) y -= 8.0;
-            y += 4.0;
-            if (cb) {
-                [cb setFrame:CGRectMake(padX, y, innerW, 28.0)];
-                y += 28.0 + 6.0;
+            // 按钮区：主按钮两列网格，取消按钮单独占满底部居中
+            {
+                CGFloat gap = 8.0;
+                CGFloat colW = (innerW - gap) * 0.5;
+                CGFloat btnH = 36.0;
+                // 分离主按钮和取消按钮（close 动作或文字含"取消"）
+                NSMutableArray *mainIdx = [NSMutableArray array];
+                NSMutableArray *cancelIdx = [NSMutableArray array];
+                for (NSUInteger i = 0; i < n; i++) {
+                    BOOL isCancel = NO;
+                    if (i < [[self.config objectForKey:@"buttons"] count]) {
+                        NSDictionary *bd = [[self.config objectForKey:@"buttons"] objectAtIndexedSubscript:i];
+                        NSString *act = QMStr(bd, @"action");
+                        NSString *ttl = QMStr(bd, @"title");
+                        if ([act isEqualToString:@"close"] || [ttl rangeOfString:@"取消"].location != NSNotFound) isCancel = YES;
+                    }
+                    if (isCancel) [cancelIdx addObject:@(i)];
+                    else [mainIdx addObject:@(i)];
+                }
+                // 主按钮：两列网格
+                NSUInteger row = 0, col = 0;
+                for (NSUInteger mi = 0; mi < [mainIdx count]; mi++) {
+                    NSUInteger bi = [[mainIdx objectAtIndexedSubscript:mi] unsignedIntegerValue];
+                    UIButton *b0 = [btns objectAtIndexedSubscript:bi];
+                    CGFloat bx = padX + col * (colW + gap);
+                    [b0 setFrame:CGRectMake(bx, y, colW, btnH)];
+                    col++;
+                    if (col >= 2) { col = 0; row++; y += btnH + gap; }
+                }
+                if (col > 0) y += btnH + gap; // 最后一行不满时补高度
+                if ([mainIdx count] > 0 && col == 0) y -= gap;
+                y += 4.0;
+                // 取消按钮：单独占满一行居中
+                for (NSUInteger ci = 0; ci < [cancelIdx count]; ci++) {
+                    NSUInteger bi = [[cancelIdx objectAtIndexedSubscript:ci] unsignedIntegerValue];
+                    UIButton *b0 = [btns objectAtIndexedSubscript:bi];
+                    [b0 setFrame:CGRectMake(padX, y, innerW, btnH)];
+                    y += btnH + gap;
+                }
+                if ([cancelIdx count] > 0) y -= gap;
             }
             if (self.footerLabel && [[self.footerLabel text] length] > 0) {
                 CGFloat h = QMTextHeight(self.footerLabel, innerW);
