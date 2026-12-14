@@ -164,11 +164,10 @@ static NSMutableDictionary *QMBtn(NSString *title, NSString *color,
 // 兜底：4 个常青入口（橙 2 + 蓝 2），「复制软件源」只复制不跳转
 static NSDictionary *QMFallbackConfig(void) {
     NSMutableDictionary *brand = [NSMutableDictionary dictionary];
-    [brand setObject:@"" forKey:@"title"];
-    // 图标下方标题：UI 规范标题字体（16px / 600），占位文案
-    [brand setObject:@"黑软iPA-免费软件源" forKey:@"message"];
-    // 副标题：UI 规范二级文字（13px / 中性灰）
-    [brand setObject:@"欢迎使用黑软软件源" forKey:@"subtitle"];
+    // 2026-12-14 字段语义：title=主标题 / message=正文 / subtitle=副标题
+    [brand setObject:@"黑软iPA-免费软件源" forKey:@"title"];
+    [brand setObject:@"欢迎使用黑软软件源" forKey:@"message"];
+    [brand setObject:@"" forKey:@"subtitle"];
     [brand setObject:@"#D66920" forKey:@"color"];
     [brand setObject:@"" forKey:@"avatar"];
 
@@ -232,42 +231,131 @@ static CGFloat QMTextHeight(UILabel *label, CGFloat width) {
     return h + 0.5;
 }
 
+// ---- 文本估算（与 QMTextHeight 同口径，用于 QMConfigHeight 预排）----
+static NSUInteger QMEstLines(NSString *s, CGFloat width, CGFloat fs) {
+    NSUInteger n = [s length];
+    if (n == 0) return 0;
+    CGFloat per = width / (fs * 0.62);
+    if (per < 1) per = 1;
+    return (NSUInteger)((double)n / (double)per) + 1;
+}
+static CGFloat QMEstTextH(NSString *s, CGFloat width, CGFloat fs, CGFloat mul) {
+    if ([s length] == 0) return 0.0;
+    return (CGFloat)QMEstLines(s, width, fs) * fs * mul + 4.0;
+}
+static NSString *QMStr(NSDictionary *d, NSString *k) {
+    if (!d) return @"";
+    id v = [d objectForKey:k];
+    if ([v isKindOfClass:[NSString class]]) return (NSString *)v;
+    return v ? [v description] : @"";
+}
+static NSInteger QMTpl(NSDictionary *cfg) {
+    id t = cfg ? [cfg objectForKey:@"tpl"] : nil;
+    if (t && [t respondsToSelector:@selector(integerValue)]) {
+        NSInteger v = [t integerValue];
+        if (v >= 0 && v <= 4) return v;
+    }
+    return 0;
+}
+static UIImageView *QMLogoView(CGFloat size, CGFloat radius) {
+    UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, size, size)];
+    UIImage *img = nil;
+    NSData *d = [[NSData alloc] initWithBase64EncodedString:QM_LOGO_B64 options:0];
+    if (d && [d length] > 0) img = [UIImage imageWithData:d];
+    if (img) [icon setImage:img];
+    [icon setContentMode:UIViewContentModeScaleAspectFill];
+    [icon setClipsToBounds:YES];
+    CALayer *il = [icon layer];
+    if (il) [il setCornerRadius:radius];
+    return icon;
+}
+static CAGradientLayer *QMGradient(NSArray *hexes, CGFloat radius) {
+    NSMutableArray *cols = [NSMutableArray array];
+    for (NSUInteger i = 0; i < [hexes count]; i++) {
+        [cols addObject:(id)[QMColorHex([hexes objectAtIndexedSubscript:i]) CGColor]];
+    }
+    CAGradientLayer *g = [CAGradientLayer layer];
+    [g setColors:cols];
+    [g setStartPoint:CGPointMake(0.5, 0.0)];
+    [g setEndPoint:CGPointMake(0.5, 1.0)];
+    [g setCornerRadius:radius];
+    return g;
+}
+
 // 卡片高度估算：presentationController 与 overlay 共用同一个函数，
 // 保证「给 presentedView 的矩形」和「卡片内部排版」用的是同一套尺寸。
+// 2026-12-14：按 5 套模板（0 公告卡片 / 1 红包福利 / 2 暗黑玻璃 / 3 蓝紫渐变 / 4 应用信息卡）分别估算。
 static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
     NSDictionary *brand = cfg ? [cfg objectForKey:@"brand"] : nil;
-    NSString *msg = brand ? [brand objectForKey:@"message"] : nil;
-    CGFloat innerW = width - 40.0;
-
-    CGFloat h = 22.0;
-    h += 64.0 + 12.0;                       // 图标
-    h += 18.0 + 6.0;                        // 品牌标题
-    NSUInteger n = [msg length];
-    CGFloat per = innerW / (18.0 * 0.62);   // 主标题 18px
-    if (per < 1) per = 1;
-    NSUInteger lines = (NSUInteger)((double)n / (double)per) + 1;
-    h += (CGFloat)lines * 25.0 + 6.0;       // 主标题
-    // 副标题 13px：有内容才计入高度（与 layoutCard 一致）
-    NSString *sub = brand ? [brand objectForKey:@"subtitle"] : nil;
-    NSUInteger sn = [sub length];
-    if (sn > 0) {
-        CGFloat sper = innerW / (13.0 * 0.62);
-        if (sper < 1) sper = 1;
-        NSUInteger slines = (NSUInteger)((double)sn / (double)sper) + 1;
-        h += (CGFloat)slines * 18.0 + 8.0;
-    }
-    h += 6.0;
-
+    NSString *title  = QMStr(brand, @"title");
+    NSString *sub    = QMStr(brand, @"subtitle");
+    NSString *msg    = QMStr(brand, @"message");
+    NSString *banner = QMStr(brand, @"avatar");
+    NSString *footer = QMStr(cfg, @"footer");
+    NSInteger tpl = QMTpl(cfg);
     NSArray *btns = cfg ? [cfg objectForKey:@"buttons"] : nil;
-    NSUInteger bn = (btns && [btns respondsToSelector:@selector(count)]) ? [btns count] : 0;
-    if (bn > 0) {
-        // 两列网格：行数 = ceil(bn / 2)，每行 46 高、行距 10
-        NSUInteger rows = (bn + 1) / 2;
-        h += (CGFloat)rows * 46.0 + (CGFloat)(rows - 1) * 10.0 + 10.0;
+    NSUInteger n = (btns && [btns respondsToSelector:@selector(count)]) ? [btns count] : 0;
+
+    CGFloat innerW = width - 40.0;
+    CGFloat h = 8.0; // 预留余量，宁高勿裁
+
+    switch (tpl) {
+        case 1: { // 红包福利：红金渐变（× 在右上）
+            h += 30.0;
+            h += 44.0 + 10.0;
+            h += QMEstTextH(title, innerW, 20.0, 1.35) + 6.0;
+            h += QMEstTextH(sub, innerW, 12.5, 1.35) + 4.0;
+            h += QMEstTextH(msg, innerW, 12.5, 1.45) + 12.0;
+            if (n > 0) h += (CGFloat)n * 48.0 + (CGFloat)(n - 1) * 10.0;
+            h += 16.0;
+            h += QMEstTextH(footer, innerW, 10.5, 1.3) + 12.0;
+            return h < 220.0 ? 220.0 : h;
+        }
+        case 2: { // 暗黑玻璃 iOS 弹窗
+            h += 22.0;
+            h += 52.0 + 12.0;
+            h += QMEstTextH(title, innerW, 17.0, 1.3) + 5.0;
+            h += QMEstTextH(sub, innerW, 12.0, 1.3) + 4.0;
+            h += QMEstTextH(msg, innerW, 12.5, 1.45) + 10.0;
+            h += (n <= 2 ? 44.0 : (CGFloat)n * 44.0 + (CGFloat)(n - 1) * 10.0);
+            h += 10.0 + 34.0 + 12.0;
+            h += QMEstTextH(footer, innerW, 10.0, 1.3) + 12.0;
+            return h < 210.0 ? 210.0 : h;
+        }
+        case 3: { // 蓝紫渐变海报卡
+            h += 24.0;
+            if ([banner length] > 0) h += 36.0 + 10.0;
+            h += QMEstTextH(title, innerW, 19.0, 1.35) + 6.0;
+            h += QMEstTextH(sub, innerW, 12.5, 1.35) + 4.0;
+            h += QMEstTextH(msg, innerW, 13.0, 1.5) + 12.0;
+            if (n > 0) h += (CGFloat)n * 46.0 + (CGFloat)(n - 1) * 10.0;
+            h += 10.0 + 34.0 + 12.0;
+            h += QMEstTextH(footer, innerW, 10.5, 1.3) + 12.0;
+            return h < 220.0 ? 220.0 : h;
+        }
+        case 4: { // 应用信息卡
+            h += 22.0;
+            h += 56.0 + 10.0;
+            h += QMEstTextH(title, innerW, 17.0, 1.3) + 4.0;
+            h += QMEstTextH(sub, innerW, 12.0, 1.3) + 4.0;
+            h += QMEstTextH(msg, innerW, 10.5, 1.45) + 10.0;
+            h += (n <= 2 ? 42.0 : (CGFloat)n * 42.0 + (CGFloat)(n - 1) * 10.0);
+            h += 10.0 + 34.0 + 10.0;
+            h += QMEstTextH(footer, innerW, 10.0, 1.3) + 12.0;
+            return h < 230.0 ? 230.0 : h;
+        }
+        default: { // 0 公告卡片
+            h += 24.0;
+            h += 56.0 + 12.0;
+            h += QMEstTextH(title, innerW, 18.0, 1.35) + 6.0;
+            h += QMEstTextH(sub, innerW, 12.5, 1.35) + 4.0;
+            h += QMEstTextH(msg, innerW, 14.0, 1.5) + 12.0;
+            if (n > 0) h += (CGFloat)n * 46.0 + (CGFloat)(n - 1) * 10.0;
+            h += 10.0 + 36.0 + 12.0;
+            h += QMEstTextH(footer, innerW, 11.0, 1.3) + 16.0;
+            return h < 220.0 ? 220.0 : h;
+        }
     }
-    h += 34.0 + 20.0;                       // 关闭按钮
-    h += 16.0 + 16.0;                       // 页脚
-    return h < 200.0 ? 200.0 : h;
 }
 
 // ============================================================================
@@ -349,13 +437,17 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
 @interface QMPopup : UIViewController
 @property (nonatomic, copy)   void (^closed)(void);
 @property (nonatomic, strong) NSDictionary *config;
-@property (nonatomic, strong) UIView       *cardView;
-@property (nonatomic, strong) UIImageView  *iconView;
-@property (nonatomic, strong) UILabel      *brandLabel;
-@property (nonatomic, strong) UILabel      *headlineLabel;
-@property (nonatomic, strong) UILabel      *noticeLabel;
+@property (nonatomic, strong) UIView       *iconView;
+@property (nonatomic, strong) UILabel      *bannerLabel;
+@property (nonatomic, strong) UILabel      *titleLabel;
+@property (nonatomic, strong) UILabel      *subtitleLabel;
+@property (nonatomic, strong) UILabel      *bodyLabel;
+@property (nonatomic, strong) UIButton     *closeButton;
 @property (nonatomic, strong) UILabel      *footerLabel;
 @property (nonatomic, strong) NSMutableArray *buttonURLs;
+@property (nonatomic, strong) NSMutableArray *actionButtons;
+@property (nonatomic, strong) CAGradientLayer *bgGradient;
+@property (nonatomic, strong) CAGradientLayer *ctaGradient;
 - (void)layoutCard;
 @end
 
@@ -367,132 +459,281 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
 
     NSDictionary *cfg   = self.config;
     NSDictionary *brand = cfg ? [cfg objectForKey:@"brand"] : nil;
-    NSString *colorHex  = brand ? [brand objectForKey:@"color"] : nil;
-    UIColor  *accent    = QMColorHex(colorHex);
+    NSString *hex = QMStr(brand, @"color");
+    if ([hex length] == 0) hex = @"#D66920";
+    UIColor *accent = QMColorHex(hex);
+    NSInteger tpl = QMTpl(cfg);
 
     UIView *v = [self view];
-    [v setBackgroundColor:[UIColor colorWithWhite:1.0 alpha:1.0]];
     CALayer *vl = [v layer];
-    if (vl) [vl setCornerRadius:18.0];
+    CGFloat cardRadius = (tpl == 1 || tpl == 3) ? 20.0 : (tpl == 2 ? 16.0 : 18.0);
+    if (vl) [vl setCornerRadius:cardRadius];
     [v setClipsToBounds:YES];
+    [v setUserInteractionEnabled:YES];
 
-    // ---- 图标 ----
-    UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 64, 64)];
-    {
-        UIImage *img = nil;
-        NSData *d = [[NSData alloc] initWithBase64EncodedString:QM_LOGO_B64 options:0];
-        if (d && [d respondsToSelector:@selector(length)] && [d length] > 0) img = [UIImage imageWithData:d];
-        if (img) [icon setImage:img];
-        [icon setContentMode:UIViewContentModeScaleAspectFill];
-        [icon setClipsToBounds:YES];
-        CALayer *il = [icon layer];
-        if (il) [il setCornerRadius:16.0];
-        [v addSubview:icon];
-    }
-
-    // ---- 品牌标题 ----
-    UILabel *brandLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
-    {
-        NSString *t = brand ? [brand objectForKey:@"title"] : nil;
-        [brandLabel setText:(t ? t : @"")];
-        [brandLabel setFont:[UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium]];
-        [brandLabel setTextColor:accent];
-        [brandLabel setTextAlignment:NSTextAlignmentCenter];
-        [brandLabel setAdjustsFontSizeToFitWidth:YES];
-        [v addSubview:brandLabel];
-    }
-
-    // ---- 主标题（图标下方）：UI 规范 --fs-h2 18px / --fw-semibold 600 ----
-    UILabel *headline = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
-    {
-        NSString *t = brand ? [brand objectForKey:@"message"] : nil;
-        [headline setText:(t ? t : @"")];
-        [headline setNumberOfLines:0];
-        [headline setTextAlignment:NSTextAlignmentCenter];
-        [headline setFont:[UIFont systemFontOfSize:18.0 weight:UIFontWeightSemibold]];
-        [headline setTextColor:[UIColor colorWithRed:0.16 green:0.13 blue:0.10 alpha:1.0]];
-        [v addSubview:headline];
-    }
-
-    // ---- 副标题：UI 规范 --fs-body 13px / --ds-t2 中性灰 #8e8e93 ----
-    UILabel *notice = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
-    {
-        NSString *st = brand ? [brand objectForKey:@"subtitle"] : nil;
-        [notice setText:(st ? st : @"")];
-        [notice setNumberOfLines:0];
-        [notice setTextAlignment:NSTextAlignmentCenter];
-        [notice setFont:[UIFont systemFontOfSize:13.0]];
-        [notice setTextColor:[UIColor colorWithRed:0.557 green:0.557 blue:0.576 alpha:1.0]];
-        [v addSubview:notice];
-    }
-
-    // ---- 按钮区 ----
-    NSArray *btns = cfg ? [cfg objectForKey:@"buttons"] : nil;
-    NSUInteger n = (btns && [btns respondsToSelector:@selector(count)]) ? [btns count] : 0;
+    self.actionButtons = [NSMutableArray array];
     self.buttonURLs = [NSMutableArray array];
 
-    CGFloat btnH = 46.0, btnGap = 10.0;
+    // ---- 卡片底色（图4-8 审美：0 白卡 / 1 红金渐变 / 2 深色玻璃 / 3 蓝紫渐变 / 4 白卡）----
+    if (tpl == 1) {
+        [v setBackgroundColor:QMColorHex(@"#E0392B")];
+        if (vl) {
+            CAGradientLayer *g = QMGradient(@[@"#F0453A", @"#B93226"], cardRadius);
+            [g setZPosition:0.0];
+            [vl insertSublayer:g atIndex:0];
+            self.bgGradient = g;
+        }
+    } else if (tpl == 2) {
+        [v setBackgroundColor:[UIColor colorWithRed:0.173 green:0.173 blue:0.180 alpha:0.98]];
+    } else if (tpl == 3) {
+        [v setBackgroundColor:QMColorHex(@"#4A5BE8")];
+        if (vl) {
+            CAGradientLayer *g = QMGradient(@[@"#5B6CF5", @"#2F86D9"], cardRadius);
+            [g setZPosition:0.0];
+            [vl insertSublayer:g atIndex:0];
+            self.bgGradient = g;
+        }
+    } else {
+        [v setBackgroundColor:[UIColor whiteColor]];
+    }
+
+    // ---- 图标区：1 礼物 emoji / 2 圆形底+logo / 其余 品牌 logo ----
+    if (tpl == 1) {
+        UILabel *emoji = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 44, 44)];
+        [emoji setText:@"🎁"];
+        [emoji setFont:[UIFont systemFontOfSize:38.0]];
+        [emoji setTextAlignment:NSTextAlignmentCenter];
+        [emoji setUserInteractionEnabled:NO];
+        [v addSubview:emoji];
+        self.iconView = emoji;
+    } else if (tpl == 2) {
+        UIView *circle = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 52, 52)];
+        [circle setBackgroundColor:[UIColor colorWithRed:0.227 green:0.227 blue:0.235 alpha:1.0]];
+        CALayer *c2 = [circle layer];
+        if (c2) [c2 setCornerRadius:26.0];
+        UIImageView *logo = QMLogoView(30, 8);
+        [logo setCenter:CGPointMake(26, 26)];
+        [circle addSubview:logo];
+        [v addSubview:circle];
+        self.iconView = circle;
+    } else {
+        UIImageView *icon = QMLogoView(56.0, 14.0);
+        [v addSubview:icon];
+        self.iconView = icon;
+    }
+
+    // ---- banner 海报条（模板3） ----
+    if (tpl == 3 && [QMStr(brand, @"avatar") length] > 0) {
+        UILabel *bl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 36)];
+        [bl setText:QMStr(brand, @"avatar")];
+        [bl setFont:[UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium]];
+        [bl setTextColor:[UIColor whiteColor]];
+        [bl setTextAlignment:NSTextAlignmentCenter];
+        [bl setBackgroundColor:[UIColor colorWithRed:1.0 green:0.55 blue:0.35 alpha:1.0]];
+        CALayer *bll = [bl layer];
+        if (bll) [bll setCornerRadius:10.0];
+        [v addSubview:bl];
+        self.bannerLabel = bl;
+    }
+
+    // ---- 主标题（title） ----
+    UILabel *titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
+    {
+        [titleLabel setText:QMStr(brand, @"title")];
+        [titleLabel setNumberOfLines:0];
+        [titleLabel setTextAlignment:NSTextAlignmentCenter];
+        if (tpl == 1) {
+            [titleLabel setFont:[UIFont systemFontOfSize:20.0 weight:UIFontWeightBold]];
+            [titleLabel setTextColor:[UIColor whiteColor]];
+        } else if (tpl == 2) {
+            [titleLabel setFont:[UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold]];
+            [titleLabel setTextColor:[UIColor whiteColor]];
+        } else if (tpl == 3) {
+            [titleLabel setFont:[UIFont systemFontOfSize:19.0 weight:UIFontWeightBold]];
+            [titleLabel setTextColor:[UIColor whiteColor]];
+        } else if (tpl == 4) {
+            [titleLabel setFont:[UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold]];
+            [titleLabel setTextColor:[UIColor colorWithRed:0.10 green:0.10 blue:0.10 alpha:1.0]];
+        } else {
+            [titleLabel setFont:[UIFont systemFontOfSize:18.0 weight:UIFontWeightSemibold]];
+            [titleLabel setTextColor:[UIColor colorWithRed:0.13 green:0.11 blue:0.09 alpha:1.0]];
+        }
+        [v addSubview:titleLabel];
+    }
+
+    // ---- 副标题（subtitle） ----
+    UILabel *subLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
+    {
+        [subLabel setText:QMStr(brand, @"subtitle")];
+        [subLabel setNumberOfLines:0];
+        [subLabel setTextAlignment:NSTextAlignmentCenter];
+        [subLabel setFont:[UIFont systemFontOfSize:(tpl == 2 || tpl == 4 ? 12.0 : 12.5)]];
+        if (tpl == 1) {
+            [subLabel setTextColor:[UIColor colorWithWhite:1.0 alpha:0.85]];
+        } else if (tpl == 2) {
+            [subLabel setTextColor:[UIColor colorWithRed:0.557 green:0.557 blue:0.576 alpha:1.0]];
+        } else if (tpl == 3) {
+            [subLabel setTextColor:[UIColor colorWithWhite:1.0 alpha:0.88]];
+        } else {
+            [subLabel setTextColor:[UIColor colorWithRed:0.557 green:0.557 blue:0.576 alpha:1.0]];
+        }
+        [v addSubview:subLabel];
+    }
+
+    // ---- 正文（message） ----
+    UILabel *body = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
+    {
+        [body setText:QMStr(brand, @"message")];
+        [body setNumberOfLines:0];
+        [body setTextAlignment:NSTextAlignmentCenter];
+        if (tpl == 1) {
+            [body setFont:[UIFont systemFontOfSize:12.5]];
+            [body setTextColor:[UIColor colorWithWhite:1.0 alpha:0.80]];
+        } else if (tpl == 2) {
+            [body setFont:[UIFont systemFontOfSize:12.5]];
+            [body setTextColor:[UIColor colorWithRed:0.682 green:0.682 blue:0.698 alpha:1.0]];
+        } else if (tpl == 3) {
+            [body setFont:[UIFont systemFontOfSize:13.0]];
+            [body setTextColor:[UIColor colorWithWhite:1.0 alpha:0.92]];
+        } else if (tpl == 4) {
+            [body setFont:[UIFont systemFontOfSize:10.5]];
+            [body setTextColor:[UIColor colorWithRed:0.60 green:0.60 blue:0.60 alpha:1.0]];
+        } else {
+            [body setFont:[UIFont systemFontOfSize:14.0]];
+            [body setTextColor:[UIColor colorWithRed:0.27 green:0.27 blue:0.27 alpha:1.0]];
+        }
+        [v addSubview:body];
+    }
+
+    // ---- 动作按钮（样式按模板） ----
+    NSArray *btns = cfg ? [cfg objectForKey:@"buttons"] : nil;
+    NSUInteger n = (btns && [btns respondsToSelector:@selector(count)]) ? [btns count] : 0;
     for (NSUInteger i = 0; i < n; i++) {
         NSDictionary *bd = [btns objectAtIndexedSubscript:i];
         UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
-        NSString *title = bd ? [bd objectForKey:@"title"] : nil;
-        NSString *cu = bd ? [bd objectForKey:@"url"] : nil;
-        [btn setTitle:(title ? title : @"") forState:UIControlStateNormal];
-        [btn setTitleColor:[UIColor colorWithWhite:1.0 alpha:1.0] forState:UIControlStateNormal];
+        NSString *bt = QMStr(bd, @"title");
+        [btn setTitle:bt forState:UIControlStateNormal];
         UILabel *tl = [btn titleLabel];
         if (tl) {
-            [tl setFont:[UIFont systemFontOfSize:16.0 weight:UIFontWeightMedium]];
             [tl setAdjustsFontSizeToFitWidth:YES];
+            if (tpl == 1) {
+                [tl setFont:[UIFont systemFontOfSize:16.0 weight:UIFontWeightSemibold]];
+            } else if (tpl == 4) {
+                [tl setFont:[UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium]];
+            } else {
+                [tl setFont:[UIFont systemFontOfSize:15.5 weight:UIFontWeightMedium]];
+            }
         }
-        [btn setBackgroundColor:QMColorHex(bd ? [bd objectForKey:@"color"] : nil)];
         CALayer *bl = [btn layer];
-        if (bl) [bl setCornerRadius:12.0];
+        CGFloat br = (tpl == 1 || tpl == 3) ? 23.0 : (tpl == 2 ? 10.0 : 12.0);
+        if (bl) [bl setCornerRadius:br];
+
+        if (tpl == 1) {
+            if (i == 0) {
+                // 首按钮：金色渐变 CTA（图7「立即领取」风）
+                [btn setBackgroundColor:QMColorHex(@"#F5B942")];
+                [btn setTitleColor:[UIColor colorWithRed:0.48 green:0.13 blue:0.05 alpha:1.0]
+                          forState:UIControlStateNormal];
+                if (bl) {
+                    CAGradientLayer *g = QMGradient(@[@"#F9D976", @"#E8A33D"], br);
+                    [g setZPosition:0.0];
+                    [bl insertSublayer:g atIndex:0];
+                    self.ctaGradient = g;
+                }
+            } else {
+                [btn setBackgroundColor:[UIColor colorWithWhite:1.0 alpha:0.18]];
+                [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            }
+        } else if (tpl == 2) {
+            // iOS 弹窗风：首按钮次要灰、次按钮强调色（图8 取消/立即加入）
+            BOOL sideBySide = (n <= 2);
+            UIColor *gray = [UIColor colorWithRed:0.282 green:0.282 blue:0.290 alpha:1.0];
+            if (sideBySide) {
+                [btn setBackgroundColor:(i == 0 ? gray : accent)];
+            } else {
+                [btn setBackgroundColor:(i == 0 ? accent : gray)];
+            }
+            [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        } else if (tpl == 3) {
+            [btn setBackgroundColor:[UIColor colorWithWhite:1.0 alpha:0.22]];
+            [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        } else {
+            [btn setBackgroundColor:QMColorHex(QMStr(bd, @"color"))];
+            [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        }
+
         [btn setTag:(NSInteger)i];
         [btn addTarget:self action:@selector(open:) forControlEvents:UIControlEventTouchUpInside];
-        [btn setFrame:CGRectMake(20, 0, 10, btnH)];
         [v addSubview:btn];
-        [self.buttonURLs addObject:(cu ? cu : @"")];
-        (void)btnGap;
+        [self.actionButtons addObject:btn];
+        NSString *cu = QMStr(bd, @"url");
+        [self.buttonURLs addObject:cu];
     }
 
-    // ---- 底部关闭 ----
+    // ---- 关闭（1=右上×；4=「我知道了」；其余=底部「关闭」） ----
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     {
-        [closeBtn setTitle:@"关闭" forState:UIControlStateNormal];
-        [closeBtn setTitleColor:[UIColor colorWithRed:0.55 green:0.55 blue:0.55 alpha:1.0]
-                       forState:UIControlStateNormal];
-        UILabel *cl = [closeBtn titleLabel];
-        if (cl) [cl setFont:[UIFont systemFontOfSize:14.0]];
+        UILabel *cl3 = [closeBtn titleLabel];
+        if (tpl == 1) {
+            [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
+            if (cl3) [cl3 setFont:[UIFont systemFontOfSize:13.0 weight:UIFontWeightBold]];
+            [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            [closeBtn setBackgroundColor:[UIColor colorWithWhite:1.0 alpha:0.22]];
+            CALayer *cbl = [closeBtn layer];
+            if (cbl) [cbl setCornerRadius:14.0];
+        } else {
+            [closeBtn setTitle:(tpl == 4 ? @"我知道了" : @"关闭") forState:UIControlStateNormal];
+            if (cl3) [cl3 setFont:[UIFont systemFontOfSize:(tpl == 4 ? 14.0 : 13.5) weight:UIFontWeightMedium]];
+            if (tpl == 2) {
+                [closeBtn setTitleColor:[UIColor colorWithRed:0.557 green:0.557 blue:0.576 alpha:1.0]
+                               forState:UIControlStateNormal];
+            } else if (tpl == 3) {
+                [closeBtn setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.75] forState:UIControlStateNormal];
+            } else if (tpl == 4) {
+                [closeBtn setTitleColor:[UIColor colorWithRed:0.60 green:0.60 blue:0.60 alpha:1.0]
+                               forState:UIControlStateNormal];
+            } else {
+                [closeBtn setTitleColor:[UIColor colorWithRed:0.53 green:0.53 blue:0.53 alpha:1.0]
+                               forState:UIControlStateNormal];
+            }
+        }
         [closeBtn addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
-        [closeBtn setFrame:CGRectMake(20, 0, 10, 36)];
         [v addSubview:closeBtn];
     }
 
     // ---- 页脚 ----
-    UILabel *footer = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
+    UILabel *footerLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
     {
-        NSString *t = cfg ? [cfg objectForKey:@"footer"] : nil;
-        [footer setText:(t ? t : @"")];
-        [footer setNumberOfLines:0];
-        [footer setTextAlignment:NSTextAlignmentCenter];
-        [footer setFont:[UIFont systemFontOfSize:11.0]];
-        // UI 规范 --ds-t3 说明文字灰 #666
-        [footer setTextColor:[UIColor colorWithRed:0.40 green:0.40 blue:0.40 alpha:1.0]];
-        [v addSubview:footer];
+        [footerLabel setText:QMStr(cfg, @"footer")];
+        [footerLabel setNumberOfLines:0];
+        [footerLabel setTextAlignment:NSTextAlignmentCenter];
+        if (tpl == 1 || tpl == 3) {
+            [footerLabel setTextColor:[UIColor colorWithWhite:1.0 alpha:0.60]];
+            [footerLabel setFont:[UIFont systemFontOfSize:10.5]];
+        } else if (tpl == 2) {
+            [footerLabel setTextColor:[UIColor colorWithRed:0.388 green:0.388 blue:0.400 alpha:1.0]];
+            [footerLabel setFont:[UIFont systemFontOfSize:10.0]];
+        } else if (tpl == 4) {
+            [footerLabel setTextColor:[UIColor colorWithRed:0.73 green:0.73 blue:0.73 alpha:1.0]];
+            [footerLabel setFont:[UIFont systemFontOfSize:10.0]];
+        } else {
+            [footerLabel setTextColor:[UIColor colorWithRed:0.40 green:0.40 blue:0.40 alpha:1.0]];
+            [footerLabel setFont:[UIFont systemFontOfSize:11.0]];
+        }
+        [v addSubview:footerLabel];
     }
 
-    self.cardView      = v;
-    self.iconView      = icon;
-    self.brandLabel    = brandLabel;
-    self.headlineLabel = headline;
-    self.noticeLabel   = notice;
-    self.footerLabel   = footer;
+    self.titleLabel = titleLabel;
+    self.subtitleLabel = subLabel;
+    self.bodyLabel = body;
+    self.closeButton = closeBtn;
+    self.footerLabel = footerLabel;
 
     // 原包：setModalInPresentation —— 点击遮罩不关闭，只能走按钮
     [self setModalInPresentation:YES];
 
     [self layoutCard];
-    qm_log("POPUP viewDidLoad 完成，按钮数=%d", (int)n);
+    qm_log("POPUP viewDidLoad 完成 tpl=%d 按钮数=%d", (int)tpl, (int)n);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -500,80 +741,127 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
     [self layoutCard];
 }
 
-// 纵向依次排布；尺寸由外层（presentationController）给的 frame 决定
+// 纵向依次排布；尺寸由外层（presentationController/overlay）给的 frame 决定
 - (void)layoutCard {
     UIView *v = [self view];
     if (!v) return;
     CGRect b = [v bounds];
     CGFloat W = b.size.width;
     if (W < 60.0) { qm_log("POPUP layoutCard 跳过：宽度未就绪 %.1f", W); return; }
+    NSInteger tpl = QMTpl(self.config);
     CGFloat padX = 20.0;
     CGFloat innerW = W - padX * 2;
     CGFloat y = 22.0;
 
-    UIImageView *icon = self.iconView;
+    if (self.bgGradient) [self.bgGradient setFrame:b];
+
+    // 红包模板：× 在右上角
+    if (tpl == 1 && self.closeButton) {
+        [self.closeButton setFrame:CGRectMake(W - 42.0, 14.0, 28.0, 28.0)];
+        y = 30.0;
+    }
+
+    // 图标
+    UIView *icon = self.iconView;
     if (icon) {
-        [icon setFrame:CGRectMake((W - 64.0) * 0.5, y, 64.0, 64.0)];
-        y += 64.0 + 12.0;
+        CGFloat iw = (tpl == 1 ? 44.0 : (tpl == 2 ? 52.0 : 56.0));
+        [icon setFrame:CGRectMake((W - iw) * 0.5, y, iw, iw)];
+        y += iw + (tpl == 4 ? 10.0 : 12.0);
     }
-    UILabel *brand = self.brandLabel;
-    if (brand) {
-        CGFloat h = 18.0;
-        [brand setFrame:CGRectMake(padX, y, innerW, h)];
-        y += h + 6.0;
-    }
-    UILabel *headline = self.headlineLabel;
-    if (headline) {
-        CGFloat h = QMTextHeight(headline, innerW);
-        [headline setFrame:CGRectMake(padX, y, innerW, h)];
-        y += h + 6.0;
-    }
-    UILabel *notice = self.noticeLabel;
-    if (notice && [[notice text] length] > 0) {
-        CGFloat h = QMTextHeight(notice, innerW);
-        [notice setFrame:CGRectMake(padX, y, innerW, h)];
-        y += h + 8.0;
-    } else if (notice) {
-        [notice setFrame:CGRectMake(padX, y, innerW, 0)];
-    }
-    y += 6.0;
 
-    // ---- 按钮区：两列网格，末行单按钮居中 ----
-    NSUInteger n = self.buttonURLs ? [self.buttonURLs count] : 0;
-    CGFloat btnH = 46.0, btnGap = 10.0, colGap = 10.0;
-    CGFloat btnW = (innerW - colGap) * 0.5;
-    NSUInteger rows = (n + 1) / 2;
-    CGFloat gridTop = y;
-    CGFloat gridBottom = gridTop + (rows > 0 ? (CGFloat)rows * btnH + (CGFloat)(rows - 1) * btnGap : 0.0);
+    // banner（模板3）
+    if (self.bannerLabel && [[self.bannerLabel text] length] > 0) {
+        [self.bannerLabel setFrame:CGRectMake(padX, y, innerW, 36.0)];
+        y += 36.0 + 10.0;
+    }
 
-    NSArray *subs = [v subviews];
-    NSUInteger k = 0;
-    for (NSUInteger i = 0; i < [subs count]; i++) {
-        id sv = [subs objectAtIndexedSubscript:i];
-        if (![sv isKindOfClass:[UIButton class]]) continue;
-        if (k < n) {
-            NSUInteger row = k / 2;
-            NSUInteger col = k % 2;
-            BOOL lastRowSingle = ((k + 1) == n) && ((n % 2) == 1);
-            CGFloat x = lastRowSingle
-                      ? (W - btnW) * 0.5
-                      : padX + (CGFloat)col * (btnW + colGap);
-            CGFloat yy = gridTop + (CGFloat)row * (btnH + btnGap);
-            [sv setFrame:CGRectMake(x, yy, btnW, btnH)];
-            k++;
+    // 主标题
+    if (self.titleLabel) {
+        CGFloat h = QMTextHeight(self.titleLabel, innerW);
+        if (h < 20.0) h = 20.0;
+        [self.titleLabel setFrame:CGRectMake(padX, y, innerW, h)];
+        y += h + (tpl == 4 ? 4.0 : 6.0);
+    }
+    // 副标题（空则占 0）
+    if (self.subtitleLabel) {
+        NSString *st = [self.subtitleLabel text];
+        if (st && [st length] > 0) {
+            CGFloat h = QMTextHeight(self.subtitleLabel, innerW);
+            [self.subtitleLabel setFrame:CGRectMake(padX, y, innerW, h)];
+            y += h + 4.0;
         } else {
-            [sv setFrame:CGRectMake(padX, gridBottom + 8.0, innerW, 34.0)];
+            [self.subtitleLabel setFrame:CGRectMake(padX, y, innerW, 0)];
         }
     }
-    y = gridBottom + 8.0 + 34.0 + 16.0;
-
-    UILabel *footer = self.footerLabel;
-    if (footer) {
-        CGFloat h = QMTextHeight(footer, innerW);
-        [footer setFrame:CGRectMake(padX, y, innerW, h)];
-        y += h + 16.0;
+    // 正文（空则占 0）
+    if (self.bodyLabel) {
+        NSString *mt = [self.bodyLabel text];
+        if (mt && [mt length] > 0) {
+            CGFloat h = QMTextHeight(self.bodyLabel, innerW);
+            [self.bodyLabel setFrame:CGRectMake(padX, y, innerW, h)];
+            y += h + 12.0;
+        } else {
+            [self.bodyLabel setFrame:CGRectMake(padX, y, innerW, 0)];
+        }
     }
-    qm_log("POPUP layoutCard 内容高度=%.1f (卡片宽=%.1f)", y, W);
+
+    // 按钮：2/4 模板 ≤2 并排，其余纵向全宽
+    NSArray *btns = self.actionButtons;
+    NSUInteger n = [btns count];
+    if (tpl == 2 || tpl == 4) {
+        if (n == 1) {
+            UIButton *b0 = [btns objectAtIndexedSubscript:0];
+            [b0 setFrame:CGRectMake(padX, y, innerW, 44.0)];
+            y += 44.0 + 10.0;
+        } else if (n == 2) {
+            CGFloat bw = (innerW - 10.0) * 0.5;
+            UIButton *b0 = [btns objectAtIndexedSubscript:0];
+            UIButton *b1 = [btns objectAtIndexedSubscript:1];
+            [b0 setFrame:CGRectMake(padX, y, bw, 44.0)];
+            [b1 setFrame:CGRectMake(padX + bw + 10.0, y, bw, 44.0)];
+            y += 44.0 + 10.0;
+        } else {
+            for (NSUInteger i = 0; i < n; i++) {
+                UIButton *b0 = [btns objectAtIndexedSubscript:i];
+                [b0 setFrame:CGRectMake(padX, y, innerW, 44.0)];
+                y += 44.0 + 10.0;
+            }
+            if (n > 0) y -= 10.0;
+            y += 10.0;
+        }
+    } else {
+        CGFloat bh = (tpl == 1 ? 48.0 : 46.0);
+        for (NSUInteger i = 0; i < n; i++) {
+            UIButton *b0 = [btns objectAtIndexedSubscript:i];
+            [b0 setFrame:CGRectMake(padX, y, innerW, bh)];
+            y += bh + 10.0;
+        }
+        if (n > 0) y -= 10.0;
+        y += 10.0;
+    }
+
+    // 金色 CTA 渐变跟随首按钮
+    if (self.ctaGradient && n > 0) {
+        UIButton *b0 = [btns objectAtIndexedSubscript:0];
+        [self.ctaGradient setFrame:[b0 bounds]];
+    }
+
+    // 关闭（红包模板为右上 ×，跳过底部）
+    if (tpl != 1 && self.closeButton) {
+        [self.closeButton setFrame:CGRectMake(padX, y, innerW, 34.0)];
+        y += 34.0 + 12.0;
+    }
+
+    // 页脚
+    if (self.footerLabel) {
+        NSString *ft = [self.footerLabel text];
+        if (ft && [ft length] > 0) {
+            CGFloat h = QMTextHeight(self.footerLabel, innerW);
+            [self.footerLabel setFrame:CGRectMake(padX, y, innerW, h)];
+            y += h + 12.0;
+        }
+    }
+    qm_log("POPUP layoutCard tpl=%d 内容高度=%.1f (卡片宽=%.1f)", (int)tpl, y, W);
 }
 
 // 原包 -open: 的调用逻辑：tag -> buttons[tag] -> url -> 校验 scheme -> openURL -> 视 dismiss 关闭
@@ -682,8 +970,7 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
     [card didMoveToParentViewController:self];
 
     UIView *cv = [card view];
-    CALayer *cl = [cv layer];
-    if (cl) [cl setCornerRadius:18.0];
+    // 2026-12-14：圆角由 QMPopup 按模板自设（16/18/20），此处不再覆盖
     [cv setClipsToBounds:YES];
 
     UIDevice *dev = [UIDevice currentDevice];
@@ -853,8 +1140,10 @@ static BOOL g_popupScheduled = NO;
     if (en && ![en boolValue]) return NO;
     id brand = [cfg objectForKey:@"brand"];
     if (!brand) return NO;
-    id msg = [brand objectForKey:@"message"];
-    if (!msg || [msg length] == 0) return NO;
+    // 2026-12-14：title/message 任一有文本即有效（正文可空）
+    NSString *ttl = QMStr(brand, @"title");
+    NSString *msg = QMStr(brand, @"message");
+    if ([ttl length] == 0 && [msg length] == 0) return NO;
     id btns = [cfg objectForKey:@"buttons"];
     if (!btns || [btns count] == 0) return NO;
     return YES;
@@ -1209,6 +1498,11 @@ static NSDictionary *qm_normalize(id obj) {
         [out setObject:[NSNumber numberWithInteger:[delayObj integerValue]] forKey:@"delay"];
     } else {
         [out setObject:[NSNumber numberWithInteger:0] forKey:@"delay"];
+    }
+    // ---- 模板号 tpl（0-4）：透传给渲染层按模板出样式 ----
+    id tplObj = [d objectForKey:@"tpl"];
+    if (tplObj && [tplObj respondsToSelector:@selector(integerValue)]) {
+        [out setObject:[NSNumber numberWithInteger:[tplObj integerValue]] forKey:@"tpl"];
     }
     return out;
 }
