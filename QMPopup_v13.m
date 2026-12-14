@@ -1422,7 +1422,7 @@ static NSString *const QM_ORIENT_KEY = @"UIDeviceOrientationDidChangeNotificatio
     UIView *cv = self.card ? [self.card view] : nil;
     if (cv && g) {
         CGPoint p = [g locationInView:[self view]];
-        if ([cv frame] && CGRectContainsPoint([cv frame], p)) return;
+        if (CGRectContainsPoint([cv frame], p)) return;
     }
     qm_log("OVERLAY 模板3 点遮罩关闭");
     [self.card close];
