@@ -517,6 +517,7 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
 - (void)qmApplyLineHeight:(UILabel *)l multiple:(CGFloat)mul;
 - (NSArray *)qmMainButtonIndexes;
 - (NSArray *)qmCancelButtonIndexes;
+- (UIColor *)qmBtnBg:(NSDictionary *)bd fallback:(UIColor *)fb;
 @end
 
 @implementation QMPopup
@@ -527,6 +528,18 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
     NSString *hex = QMStr(brand, @"color");
     if ([hex length] == 0) hex = @"#D66920";
     return QMColorHex(hex);
+}
+
+// 按钮底色三级回退：按钮自带 color（插件管理每个按钮的颜色）
+// → 主题色（插件管理「主题色/控制按钮色」，brand.color）→ 模板默认色
+- (UIColor *)qmBtnBg:(NSDictionary *)bd fallback:(UIColor *)fb {
+    NSString *hex = QMStr(bd, @"color");
+    if ([hex length] > 0) {
+        qm_log("POPUP 按钮色=按钮配置色 %s", [hex UTF8String]);
+        return QMColorHex(hex);
+    }
+    qm_log("POPUP 按钮色=主题色回退");
+    return [self accentColor] ? : fb;
 }
 
 - (UILabel *)qmLabelWithText:(NSString *)text font:(UIFont *)font color:(UIColor *)color {
@@ -695,7 +708,7 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         NSDictionary *bd = [btns objectAtIndexedSubscript:i];
         NSString *bt = QMStr(bd, @"title");
         UIButton *btn = [self qmButtonWithTitle:bt font:[UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold]
-                                     titleColor:[UIColor whiteColor] bg:accent radius:10.0];
+                                     titleColor:[UIColor whiteColor] bg:[self qmBtnBg:bd fallback:accent] radius:10.0];
         [btn setTag:(NSInteger)i];
         [btn addTarget:self action:@selector(open:) forControlEvents:UIControlEventTouchUpInside];
         [v addSubview:btn];
@@ -849,16 +862,10 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         UIButton *btn = nil;
         if (i == 0) {
             NSString *ct = ([bt length] ? bt : @"立即领取");
+            // CTA 底色改读配置（按钮自带 color → 主题色），不再写死金色
             btn = [self qmButtonWithTitle:[NSString stringWithFormat:@"%@ →", ct]
                                      font:[UIFont systemFontOfSize:15.0 weight:UIFontWeightBold]
-                               titleColor:QMColorHex(@"#6D4C00") bg:QMColorHex(@"#FFB300") radius:23.0];
-            CALayer *bl = [btn layer];
-            if (bl) {
-                CAGradientLayer *g = QMGradient(@[@"#FFE082", @"#FFB300"], 23.0);
-                [g setZPosition:0.0];
-                [bl insertSublayer:g atIndex:0];
-                self.ctaGradient = g;
-            }
+                               titleColor:[UIColor whiteColor] bg:[self qmBtnBg:bd fallback:QMColorHex(@"#FFB300")] radius:23.0];
         } else {
             btn = [self qmButtonWithTitle:bt font:[UIFont systemFontOfSize:13.0] titleColor:[UIColor whiteColor]
                                        bg:[UIColor colorWithWhite:1.0 alpha:0.18] radius:18.0];
@@ -1005,15 +1012,17 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
         BOOL isCancel = ([act isEqualToString:@"close"] || [bt rangeOfString:@"取消"].location != NSNotFound);
         UIButton *btn = nil;
         if (isCancel) {
-            // 取消按钮：浅主题色底 + 主题色字（排在最下方、居中）
+            // 取消按钮：主题色 15% 浅色底 + 主题色字（不再写死 #EFEAFF）
+            UIColor *cbg = [self qmBtnBg:bd fallback:accent];
             btn = [self qmButtonWithTitle:bt font:[UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium]
-                               titleColor:accent bg:QMColorHex(@"#EFEAFF") radius:12.0];
+                               titleColor:cbg bg:[cbg colorWithAlphaComponent:0.15] radius:12.0];
         } else {
+            UIColor *mbg = [self qmBtnBg:bd fallback:accent];
             btn = [self qmButtonWithTitle:bt font:[UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold]
-                               titleColor:[UIColor whiteColor] bg:accent radius:12.0];
+                               titleColor:[UIColor whiteColor] bg:mbg radius:12.0];
             CALayer *bl = [btn layer];
             if (bl) {
-                [bl setShadowColor:[accent CGColor]];
+                [bl setShadowColor:[mbg CGColor]];
                 [bl setShadowOpacity:0.30];
                 [bl setShadowOffset:CGSizeMake(0, 4)];
                 [bl setShadowRadius:8.0];
@@ -1179,8 +1188,9 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
             btn = [self qmButtonWithTitle:bt font:[UIFont systemFontOfSize:13.0] titleColor:QMColorHex(@"#8E8E93")
                                        bg:[UIColor clearColor] radius:0.0];
         } else {
+            // 主按钮底色改读配置（按钮自带 color → 主题色），不再写死 #111111
             btn = [self qmButtonWithTitle:bt font:[UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold]
-                               titleColor:[UIColor whiteColor] bg:QMColorHex(@"#111111") radius:14.0];
+                               titleColor:[UIColor whiteColor] bg:[self qmBtnBg:bd fallback:QMColorHex(@"#111111")] radius:14.0];
         }
         [btn setTag:(NSInteger)i];
         [btn addTarget:self action:@selector(open:) forControlEvents:UIControlEventTouchUpInside];
@@ -1344,17 +1354,14 @@ static CGFloat QMConfigHeight(NSDictionary *cfg, CGFloat width) {
     [v addSubview:body];
     self.bodyLabel = body;
 
-    // 动作按钮：0 绿（官方网址）/ 1 红（联系作者）/ 其余深灰
+    // 动作按钮：底色改读配置（按钮自带 color → 主题色），不再写死绿/红/深灰
     NSArray *btns = self.config ? [self.config objectForKey:@"buttons"] : nil;
     NSUInteger n = (btns && [btns respondsToSelector:@selector(count)]) ? [btns count] : 0;
     for (NSUInteger i = 0; i < n; i++) {
         NSDictionary *bd = [btns objectAtIndexedSubscript:i];
         NSString *bt = QMStr(bd, @"title");
-        UIColor *bg = QMColorHex(@"#2C2C2E");
-        if (i == 0) bg = QMColorHex(@"#34C759");
-        else if (i == 1) bg = QMColorHex(@"#FF3B30");
         UIButton *btn = [self qmButtonWithTitle:bt font:[UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold]
-                                   titleColor:[UIColor whiteColor] bg:bg radius:10.0];
+                                   titleColor:[UIColor whiteColor] bg:[self qmBtnBg:bd fallback:QMColorHex(@"#2C2C2E")] radius:10.0];
         [btn setTag:(NSInteger)i];
         [btn addTarget:self action:@selector(open:) forControlEvents:UIControlEventTouchUpInside];
         [v addSubview:btn];
